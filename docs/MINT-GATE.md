@@ -121,30 +121,44 @@ updater rules, and the gate's own `lock_owner` (test:
    Runbook (tooling: `server/src/services/deploy-mint-gate.ts`, helpers in
    `mint-gate-deploy.ts`; both dry-run by default):
 
-   a. **Badges.** `deploy-mint-gate.ts --badges` (with `GATE_OWNER_BADGE`,
-      `GATE_BACKUP_ACCOUNT`) prints and previews two wallet manifests. The **operator badge**
-      (supply 1) goes to the server's signing account. It cannot be withdrawn, the owner badge
-      can recall it, and both of those rules are locked. The recaller is that one owner badge, so with
-      the proposed assignment the operator badge, the gate and the collection all rest on it until
-      step 6. A plain badge without these roles would let a stolen server key move it (rotating
-      `operator` still revokes it). Ledger test:
-      `hardened_operator_badge_mints_cannot_move_and_owner_can_recall`. The **backup owner
-      badge** (supply 1, movable) goes to the account you name. Both manifests passed a mainnet
-      `/transaction/preview` on 2026-11-29 with fixture accounts. You sign both in the wallet,
-      then add both badges to the registry.
+   a. **Badges.** On the server box, `deploy-mint-gate.ts --badges` (with `GATE_OWNER_BADGE`,
+      `GATE_BACKUP_ACCOUNT`) first proves that `BOT_PRIVATE_KEY` controls the configured account
+      (`assertSignerCustody`; it stops if not). It then prints and previews two wallet
+      manifests. The **operator badge** (supply 1) goes to that proven account. It cannot be
+      withdrawn, the owner badge can recall it, and both of those rules are locked. The recaller
+      is that one owner badge, so with the proposed assignment the operator badge, the gate and
+      the collection all rest on it until step 6. A plain badge without these roles would let a
+      stolen server key move it (rotating `operator` still revokes it). Ledger test:
+      `hardened_operator_badge_mints_cannot_move_and_owner_can_recall`. The **backup owner badge**
+      (supply 1, movable) goes to the account you name. Both manifests passed a mainnet
+      `/transaction/preview` on 2026-11-29 with fixture accounts, run by the author and again by
+      the #52 review. You sign both in the wallet, then add both badges to the registry.
    b. **Artifacts.** Download `scrypto-build-<sha>` for the merged `main` commit (`gh run
-      download`). The script checks `meme_mint_gate.wasm`/`.rpd` against its `SHA256SUMS`.
+      download`). The script checks `meme_mint_gate.wasm`/`.rpd` against its `SHA256SUMS`. That
+      file comes in the same download, so on its own it catches corruption, not substitution:
+      also pass `--expect-wasm-sha256 <hex>`, using the `meme_mint_gate.wasm` line that the
+      `sha256sum` step printed in that run's log.
    c. **Dry run.** Set `GATE_COLLECTION`, `GATE_OWNER_BADGE`, `GATE_BACKUP_BADGE`,
       `GATE_OPERATOR_BADGE` and `GATE_DAILY_CAP`, then run `deploy-mint-gate.ts --artifacts
-      <dir>`. It checks the inputs, checks that all four addresses exist, previews the publish
-      and prints the instantiate manifest.
-   d. **Apply** (you): the same command with `--apply`. The server key pays the fees; neither
-      transaction needs or grants a badge. It then reads the gate back and fails loudly unless:
-      the owner role is updatable and names both badges, the operator role names the operator
-      badge, the state fields are named, the gate is paused, and the cap is as asked. Results are
-      written to `deploy-state.json` `mintGate`. If you would rather sign the instantiate in a
-      wallet, use the printed manifest.
-4. **Load the allowlist and switch the server.** Owner calls `set_entry` once per catalog key
+      <dir>`. It checks the inputs and that all four addresses exist. It checks the badges:
+      owner and backup supply 1 or 2, and the operator badge must match the recipe in (a), so a
+      plain movable badge is refused. It warns if `GATE_DAILY_CAP` is below the server's
+      `NFT_MINT_DAILY_CAP`, previews the publish, and prints the instantiate manifest.
+   d. **Apply** (you): the same command with `--apply`. It proves custody first. The server key
+      pays the fees; neither transaction needs or grants a badge. It then runs a strict
+      read-back and fails unless every check passes: the package is the one just published and
+      its code hash is the CI wasm; the blueprint is `MemeGridMintGate`; the owner rule is
+      **exactly** owner badge OR backup badge and can be updated; the operator rule is exactly
+      the operator badge; the pauser rule is deny-all; and the collection, paused and cap are as
+      asked. Results are written to `deploy-state.json` `mintGate`. If you would rather sign the
+      instantiate in a wallet, use the printed manifest.
+   e. **Verify from your own machine.** The box that deployed the gate is the one whose key the
+      gate is meant to distrust, so its read-back is not enough on its own. On your machine, with
+      no key, run `deploy-mint-gate.ts --verify <component> --package <package> --artifacts
+      <dir>` with the same `GATE_*` values. Take the component and package addresses from the
+      transactions you saw, not from the box. A gate that fails `--verify` must not be wired.
+4. **Load the allowlist and switch the server.** Only after step 3e passes for the exact
+   component address you are about to wire. Owner calls `set_entry` once per catalog key
    (`server/src/game/nfts.ts`). Then, in ONE owner transaction: a proof of the collection owner
    badge, `SET_ROLE` on the collection (`Main`, `minter`,
    `require(global_caller(<gate>))`), and the gate's `unpause`. One proof covers both only if the

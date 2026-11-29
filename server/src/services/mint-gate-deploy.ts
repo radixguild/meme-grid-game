@@ -12,7 +12,7 @@ import { createHash } from "crypto";
 /** The live achievement collection (SECURITY.md, "Open risks"). */
 export const LIVE_COLLECTION = "resource_rdx1n2mt0t39c2ky2r99t39e78f9zmn8kxyngewutzrfmlku0sl0qv6gsf";
 
-/** Must match scrypto/meme-mint-gate MAX_DAILY_CAP. */
+/** Must match `MAX_DAILY_CAP` in scrypto/meme-mint-gate/src/lib.rs (a test reads it from there). */
 export const MAX_DAILY_CAP = 1_000;
 
 export interface GateInputs {
@@ -130,48 +130,138 @@ CALL_FUNCTION
 `.trim();
 }
 
-export interface GateReadBack {
+export interface Check {
   ok: boolean;
   lines: string[];
 }
 
-/**
- * Check a freshly instantiated gate from its Gateway /state/entity/details
- * item: owner role updatable, state fields named (the server's hold check
- * needs them), paused, the cap as asked.
- */
-export function checkGateReadBack(item: any, i: GateInputs): GateReadBack {
+function checker() {
   const lines: string[] = [];
   let ok = true;
-  const fail = (m: string) => { ok = false; lines.push(`✖ ${m}`); };
-  const pass = (m: string) => lines.push(`✓ ${m}`);
+  return {
+    fail: (m: string) => { ok = false; lines.push(`✖ ${m}`); },
+    pass: (m: string) => { lines.push(`✓ ${m}`); },
+    done: (): Check => ({ ok, lines }),
+  };
+}
 
-  const updater = item?.details?.role_assignments?.owner?.updater;
-  if (updater === "Owner") pass("owner role updater = Owner (not a fixed rule)");
-  else fail(`owner role updater = ${JSON.stringify(updater)} (expected "Owner")`);
+// Rule shapes as the Gateway returns them (programmatic JSON). Copied from a
+// real read of the live meme-nfts component and collection on 2026-11-29:
+//   require(X)                 → { type: "Protected", access_rule: { type: "ProofRule",
+//                                  proof_rule: { type: "Require", requirement: { type: "Resource", resource: X } } } }
+//   require(X) || require(Y)   → { type: "Protected", access_rule: { type: "AnyOf", access_rules: [ProofRule X, ProofRule Y] } }
+//   deny_all                   → { type: "DenyAll" }
 
-  const ownerRule = JSON.stringify(item?.details?.role_assignments?.owner?.rule ?? null);
-  if (ownerRule.includes(i.ownerBadge) && ownerRule.includes(i.backupBadge)) pass("owner rule names the owner and backup badges");
-  else fail("owner rule does not name both the owner and backup badges");
+function proofRuleResource(node: any): string | null {
+  return node?.type === "ProofRule" &&
+    node.proof_rule?.type === "Require" &&
+    node.proof_rule.requirement?.type === "Resource" &&
+    typeof node.proof_rule.requirement.resource === "string"
+    ? node.proof_rule.requirement.resource
+    : null;
+}
 
-  const entries: any[] = Array.isArray(item?.details?.role_assignments?.entries) ? item.details.role_assignments.entries : [];
-  const operator = entries.find((e) => JSON.stringify(e?.role_key ?? "").includes('"operator"'));
-  if (operator && JSON.stringify(operator).includes(i.operatorBadge)) pass("operator role names the operator badge");
-  else fail("operator role does not name the operator badge");
+/** Exactly `require(resource)`, nothing more. */
+export function isExactlyRequire(rule: any, resource: string): boolean {
+  return rule?.type === "Protected" && proofRuleResource(rule.access_rule) === resource;
+}
 
-  const fields: any[] = Array.isArray(item?.details?.state?.fields) ? item.details.state.fields : [];
+/** Exactly `require(a) || require(b)` (either order), nothing more. */
+export function isExactlyAnyOfTwo(rule: any, a: string, b: string): boolean {
+  if (rule?.type !== "Protected" || rule.access_rule?.type !== "AnyOf") return false;
+  const rules = rule.access_rule.access_rules;
+  if (!Array.isArray(rules) || rules.length !== 2) return false;
+  const got = rules.map(proofRuleResource);
+  return got.includes(a) && got.includes(b) && a !== b;
+}
+
+const isDenyAll = (rule: any) => rule?.type === "DenyAll";
+
+function roleRule(details: any, module: string, name: string): any {
+  const entries: any[] = Array.isArray(details?.role_assignments?.entries) ? details.role_assignments.entries : [];
+  const e = entries.find((x) => x?.role_key?.module === module && x?.role_key?.name === name);
+  return e?.assignment?.explicit_rule;
+}
+
+/**
+ * Check a gate from its Gateway /state/entity/details item against what was
+ * asked. Strict: a rule with an extra badge, a different blueprint or package,
+ * or another collection fails. Meant to be run again, read-only, from the
+ * owner's own machine (`--verify`) before step 4 wires the address.
+ */
+export function checkGateReadBack(item: any, i: GateInputs, expectedPackage: string): Check {
+  const c = checker();
+  const d = item?.details;
+
+  if (d?.package_address === expectedPackage) c.pass(`package = ${expectedPackage}`);
+  else c.fail(`package = ${JSON.stringify(d?.package_address)} (expected ${expectedPackage})`);
+  if (d?.blueprint_name === "MemeGridMintGate") c.pass("blueprint = MemeGridMintGate");
+  else c.fail(`blueprint = ${JSON.stringify(d?.blueprint_name)} (expected "MemeGridMintGate")`);
+
+  const owner = d?.role_assignments?.owner;
+  if (owner?.updater === "Owner") c.pass("owner role updater = Owner (not a fixed rule)");
+  else c.fail(`owner role updater = ${JSON.stringify(owner?.updater)} (expected "Owner")`);
+  if (isExactlyAnyOfTwo(owner?.rule, i.ownerBadge, i.backupBadge)) c.pass("owner rule is exactly owner badge OR backup badge");
+  else c.fail(`owner rule is not exactly owner badge OR backup badge: ${JSON.stringify(owner?.rule ?? null).slice(0, 200)}`);
+
+  if (isExactlyRequire(roleRule(d, "Main", "operator"), i.operatorBadge)) c.pass("operator role is exactly the operator badge");
+  else c.fail("operator role is not exactly the operator badge");
+  if (isDenyAll(roleRule(d, "Main", "pauser"))) c.pass("pauser role is deny-all");
+  else c.fail("pauser role is not deny-all");
+
+  const fields: any[] = Array.isArray(d?.state?.fields) ? d.state.fields : [];
   const field = (n: string) => fields.find((f) => f?.field_name === n);
-  const missing = ["paused", "daily_cap", "day", "minted_today"].filter((n) => !field(n));
-  if (missing.length === 0) pass("state fields are named (the server's hold check can read them)");
-  else fail(`state fields not named by the Gateway: ${missing.join(", ")} — the server would hold forever in gate mode`);
+  const missing = ["collection", "paused", "daily_cap", "day", "minted_today"].filter((n) => !field(n));
+  if (missing.length === 0) c.pass("state fields are named (the server's hold check can read them)");
+  else c.fail(`state fields not named by the Gateway: ${missing.join(", ")} — the server would hold forever in gate mode`);
 
-  if (field("paused")?.value === true) pass("gate is paused");
-  else fail(`paused = ${JSON.stringify(field("paused")?.value)} (expected true)`);
+  if (field("collection")?.value === i.collection) c.pass(`collection = ${i.collection}`);
+  else c.fail(`collection = ${JSON.stringify(field("collection")?.value)} (expected ${i.collection})`);
+  if (field("paused")?.value === true) c.pass("gate is paused");
+  else c.fail(`paused = ${JSON.stringify(field("paused")?.value)} (expected true)`);
+  if (field("daily_cap")?.value === String(i.dailyCap)) c.pass(`daily_cap = ${i.dailyCap}`);
+  else c.fail(`daily_cap = ${JSON.stringify(field("daily_cap")?.value)} (expected "${i.dailyCap}")`);
 
-  if (field("daily_cap")?.value === String(i.dailyCap)) pass(`daily_cap = ${i.dailyCap}`);
-  else fail(`daily_cap = ${JSON.stringify(field("daily_cap")?.value)} (expected "${i.dailyCap}")`);
+  return c.done();
+}
 
-  return { ok, lines };
+/**
+ * The package's code is the CI build: the Gateway's code_hash_hex is
+ * blake2b-256 of the wasm (checked 2026-11-29 against the live meme-nfts
+ * package, whose code_hex hashes to its code_hash_hex), the same as blobHash.
+ */
+export function checkPackageCode(pkgItem: any, wasmBlobHash: string): Check {
+  const c = checker();
+  const codes: any[] = pkgItem?.details?.codes?.items ?? [];
+  if (codes.length === 1 && codes[0]?.code_hash_hex === wasmBlobHash) c.pass(`package code hash = CI wasm (${wasmBlobHash.slice(0, 16)}…)`);
+  else c.fail(`package code hash ${JSON.stringify(codes.map((x) => x?.code_hash_hex))} ≠ CI wasm ${wasmBlobHash}`);
+  return c.done();
+}
+
+/**
+ * The operator badge as the step-3 recipe makes it: a fungible resource with
+ * supply 1, withdrawing denied and locked, recall by exactly the owner badge
+ * and locked. A plain movable badge fails.
+ */
+export function checkOperatorBadge(item: any, ownerBadge: string): Check {
+  const c = checker();
+  const d = item?.details;
+  if (d?.type === "FungibleResource" && d?.total_supply === "1") c.pass("operator badge: fungible, supply 1");
+  else c.fail(`operator badge: type ${JSON.stringify(d?.type)}, supply ${JSON.stringify(d?.total_supply)} (expected FungibleResource, "1")`);
+  if (isDenyAll(roleRule(d, "Main", "withdrawer")) && isDenyAll(roleRule(d, "Main", "withdrawer_updater"))) c.pass("operator badge: cannot be withdrawn (locked)");
+  else c.fail("operator badge: withdrawer / withdrawer_updater are not both deny-all");
+  if (isExactlyRequire(roleRule(d, "Main", "recaller"), ownerBadge) && isDenyAll(roleRule(d, "Main", "recaller_updater"))) c.pass("operator badge: owner badge can recall it (locked)");
+  else c.fail("operator badge: recaller is not exactly the owner badge, or recaller_updater is not deny-all");
+  return c.done();
+}
+
+/** Owner and backup badges: small, known supply (1 or 2). */
+export function checkOwnerSideBadge(item: any, label: string): Check {
+  const c = checker();
+  const s = item?.details?.total_supply;
+  if (s === "1" || s === "2") c.pass(`${label}: supply ${s}`);
+  else c.fail(`${label}: supply ${JSON.stringify(s)} (expected 1 or 2)`);
+  return c.done();
 }
 
 // ── Badge creation (wallet manifests the owner signs before step 3) ─────────
@@ -214,8 +304,6 @@ CALL_METHOD
 `.trim();
 }
 
-const ACCOUNT_RE = /^account_(rdx|tdx_2_)1[a-z0-9]+$/;
-
 /**
  * The server's operator badge, as the ledger test
  * `hardened_operator_badge_mints_cannot_move_and_owner_can_recall` creates it:
@@ -223,9 +311,10 @@ const ACCOUNT_RE = /^account_(rdx|tdx_2_)1[a-z0-9]+$/;
  * move it), recall by the owner badge, both rules locked. Deposited into the
  * server's signing account.
  */
-export function buildOperatorBadgeManifest(ownerBadge: string, serverAccount: string): string {
-  if (!/^resource_(rdx|tdx_2_)1[a-z0-9]+$/.test(ownerBadge)) throw new Error("owner badge is not a resource address");
-  if (!ACCOUNT_RE.test(serverAccount)) throw new Error("server account is not an account address");
+export function buildOperatorBadgeManifest(ownerBadge: string, serverAccount: string, isMainnet: boolean): string {
+  const net = isMainnet ? "rdx" : "tdx_2_";
+  if (!new RegExp(`^resource_${net}1[a-z0-9]+$`).test(ownerBadge)) throw new Error("owner badge is not a resource address on this network");
+  if (!new RegExp(`^account_${net}1[a-z0-9]+$`).test(serverAccount)) throw new Error("server account is not an account address on this network");
   return badgeManifest(
     "MEME GRID Mint Gate Operator",
     "Mint-only badge for the MEME GRID mint gate. Cannot be withdrawn; the owner badge can recall it.",
@@ -240,8 +329,9 @@ export function buildOperatorBadgeManifest(ownerBadge: string, serverAccount: st
  * (so it can go to an Access Controller or new custody later), not
  * recallable. Deposited into the backup account the owner names.
  */
-export function buildBackupBadgeManifest(backupAccount: string): string {
-  if (!ACCOUNT_RE.test(backupAccount)) throw new Error("backup account is not an account address");
+export function buildBackupBadgeManifest(backupAccount: string, isMainnet: boolean): string {
+  const net = isMainnet ? "rdx" : "tdx_2_";
+  if (!new RegExp(`^account_${net}1[a-z0-9]+$`).test(backupAccount)) throw new Error("backup account is not an account address on this network");
   return badgeManifest(
     "MEME GRID Mint Gate Backup Owner",
     "Backup owner badge for the MEME GRID mint gate. Keep under key material separate from the owner badge.",

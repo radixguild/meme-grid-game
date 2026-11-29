@@ -1,42 +1,49 @@
 #!/usr/bin/env npx tsx
 /**
  * Step 3 of docs/MINT-GATE.md: publish the mint-gate package and instantiate
- * the gate. DRY RUN BY DEFAULT.
+ * the gate. DRY RUN BY DEFAULT. Only --apply signs.
  *
- * Usage (the owner runs this; agents run the dry runs only):
- *   RADIX_NETWORK=mainnet npx tsx src/services/deploy-mint-gate.ts --badges
- *       prints and previews the two badge-creation manifests for a wallet
- *       (needs GATE_OWNER_BADGE, GATE_BACKUP_ACCOUNT; the operator badge goes
- *       to this server's signing account). Signs nothing.
- *   RADIX_NETWORK=mainnet npx tsx src/services/deploy-mint-gate.ts --artifacts <dir>
- *   RADIX_NETWORK=mainnet npx tsx src/services/deploy-mint-gate.ts --artifacts <dir> --apply
+ * Modes (the owner runs --badges and --apply; agents run the read-only ones):
  *
- *   <dir> = the `scrypto-build-<sha>` artifact of a merged main commit
- *           (scrypto-build.yml): meme_mint_gate.wasm, meme_mint_gate.rpd, SHA256SUMS.
+ *   --badges
+ *       On the server box. Proves BOT_PRIVATE_KEY controls the configured
+ *       account (assertSignerCustody), then prints and previews the two
+ *       badge-creation manifests for the owner's wallet: the operator badge
+ *       (to that proven account) and the backup owner badge (to
+ *       GATE_BACKUP_ACCOUNT). Needs GATE_OWNER_BADGE, GATE_BACKUP_ACCOUNT.
+ *       Signs nothing.
  *
- * Env (all required, no defaults):
- *   GATE_COLLECTION      the collection to mint into (mainnet: must be the live one)
- *   GATE_OWNER_BADGE     owner badge (proposed: the collection's owner badge)
- *   GATE_BACKUP_BADGE    backup owner badge, under separate key material
- *   GATE_OPERATOR_BADGE  the server's operator badge (mint only)
- *   GATE_DAILY_CAP       0..1000, ≥ the server's NFT_MINT_DAILY_CAP
- *   plus the signer's BOT_PRIVATE_KEY / RADIX_*_ADDRESS (fees only).
+ *   --artifacts <dir> [--expect-wasm-sha256 <hex>]
+ *       Dry run. <dir> = the `scrypto-build-<sha>` artifact of a merged main
+ *       commit. Checks the GATE_* inputs, the artifacts against SHA256SUMS
+ *       (and, if given, the wasm against the SHA-256 printed in that CI run's
+ *       log: SHA256SUMS sits next to the files it describes, so on its own it
+ *       catches corruption, not substitution), the badges on the Gateway
+ *       (the operator badge must be the hardened recipe), previews the
+ *       publish, and prints the instantiate manifest. Signs nothing.
  *
- * Dry run: checks the inputs and artifacts, checks every address exists on the
- * Gateway, previews the publish (/transaction/preview, nothing signed), and
- * prints the instantiate manifest for a wallet.
+ *   --artifacts <dir> --apply
+ *       Proves custody, repeats the dry run, publishes (server key), previews
+ *       and submits the instantiate, then runs the strict read-back. Writes
+ *       deploy-state.json "mintGate".
  *
- * --apply: publishes (signed by the server key), previews then submits the
- * instantiate, reads the gate back and checks it (owner rule updatable and
- * naming both badges, operator role, state fields named, paused, cap). Writes
- * deploy-state.json "mintGate".
+ *   --verify <component> --package <package> [--artifacts <dir>]
+ *       Read-only, needs no key. Run it on the OWNER's own machine against
+ *       the address about to be wired at step 4: the box that deployed the
+ *       gate is the one whose key the gate exists to distrust. Checks the
+ *       component's package and blueprint, the exact owner/operator/pauser
+ *       rules, the collection, paused and the cap, and with --artifacts that
+ *       the package's code is the CI wasm.
  *
- * Why the server key may sign this: neither transaction needs a badge or
- * grants one. The gate has no power until the owner badge re-points the
- * collection's minter rule (step 4), and the read-back shows who owns it
- * before that. A gate instantiated with the wrong badges fails the read-back
- * and is simply never wired. The owner may instead sign the instantiate in a
- * wallet with the printed manifest.
+ * Env: GATE_COLLECTION, GATE_OWNER_BADGE, GATE_BACKUP_BADGE,
+ * GATE_OPERATOR_BADGE, GATE_DAILY_CAP (0..1000, at least the server's
+ * NFT_MINT_DAILY_CAP); plus BOT_PRIVATE_KEY / RADIX_*_ADDRESS for --badges and
+ * --apply.
+ *
+ * Why the server key may sign publish and instantiate: neither needs or
+ * grants a badge, and the gate has no power until the owner badge re-points
+ * the collection's minter rule (step 4). A gate that fails --verify must not
+ * be wired; step 4's runbook requires that check from the owner's machine.
  */
 
 import path from "path";
@@ -50,12 +57,13 @@ for (const f of [path.join(__dirname, "../../secrets.env"), path.join(__dirname,
 
 import {
   signAndSubmit, signAndSubmitWithBlobs, waitForCommit, getCommittedDetails,
-  saveDeployState, blobHash, rpdToManifestValue, getCurrentEpoch,
+  saveDeployState, blobHash, rpdToManifestValue, getCurrentEpoch, assertSignerCustody,
   NETWORK_NAME, IS_MAINNET, ACCOUNT, DASHBOARD_URL, GATEWAY_URL,
 } from "./signer";
 import {
   readGateInputs, loadGateArtifacts, buildPublishManifest, buildInstantiateManifest,
-  checkGateReadBack, GateInputs, buildOperatorBadgeManifest, buildBackupBadgeManifest,
+  checkGateReadBack, checkPackageCode, checkOperatorBadge, checkOwnerSideBadge, Check,
+  GateInputs, GateArtifacts, buildOperatorBadgeManifest, buildBackupBadgeManifest,
 } from "./mint-gate-deploy";
 
 const APPLY = process.argv.includes("--apply");
@@ -77,7 +85,12 @@ async function gateway(pathname: string, body: unknown): Promise<any> {
   return data;
 }
 
-/** /transaction/preview with free credit and no signatures (neither step needs one). */
+async function details(addresses: string[]): Promise<Map<string, any>> {
+  const data = await gateway("/state/entity/details", { addresses });
+  return new Map((data.items ?? []).map((it: any) => [it.address, it]));
+}
+
+/** /transaction/preview with free credit and no signatures (nothing here needs one). */
 async function preview(manifest: string, blobs: Buffer[] = []): Promise<{ ok: boolean; detail: string }> {
   const epoch = await getCurrentEpoch();
   const data = await gateway("/transaction/preview", {
@@ -94,23 +107,70 @@ async function preview(manifest: string, blobs: Buffer[] = []): Promise<{ ok: bo
   return { ok: status === "Succeeded", detail: status === "Succeeded" ? "Succeeded" : `${status}: ${data?.receipt?.error_message ?? "?"}` };
 }
 
-async function checkAddressesExist(i: GateInputs): Promise<void> {
+function report(title: string, c: Check): boolean {
+  console.log(`  ${title}`);
+  for (const l of c.lines) console.log(`    ${l}`);
+  return c.ok;
+}
+
+/** BOT_PRIVATE_KEY must control the configured account (exits otherwise). */
+async function requireCustody(): Promise<void> {
+  if (!process.env.BOT_PRIVATE_KEY || !ACCOUNT) {
+    throw new Error("BOT_PRIVATE_KEY and the network's RADIX_*_ADDRESS must both be set");
+  }
+  await assertSignerCustody();
+}
+
+function loadArtifactsChecked(dir: string): GateArtifacts {
+  const art = loadGateArtifacts(dir);
+  console.log(`  ✓ artifacts match their SHA256SUMS  wasm sha256 ${art.wasmSha256}`);
+  const expect = argValue("--expect-wasm-sha256");
+  if (expect) {
+    if (expect.toLowerCase() !== art.wasmSha256) throw new Error(`wasm sha256 ${art.wasmSha256} ≠ --expect-wasm-sha256 ${expect}`);
+    console.log("  ✓ wasm sha256 matches the value from the CI run log");
+  } else {
+    console.log("  ! SHA256SUMS came with the files. Compare the wasm sha256 above with the scrypto-build run log for the commit, or pass --expect-wasm-sha256.");
+  }
+  return art;
+}
+
+async function checkBadges(i: GateInputs): Promise<void> {
   const addresses = [i.collection, i.ownerBadge, i.backupBadge, i.operatorBadge];
-  const data = await gateway("/state/entity/details", { addresses });
-  const found = new Set((data.items ?? []).map((it: any) => it.address));
+  const found = await details(addresses);
   const missing = addresses.filter((a) => !found.has(a));
   if (missing.length) throw new Error(`not found on the Gateway: ${missing.join(", ")}`);
   console.log("  ✓ collection and all three badges exist on the Gateway");
+  const ok = [
+    report("owner badge", checkOwnerSideBadge(found.get(i.ownerBadge), "owner badge")),
+    report("backup badge", checkOwnerSideBadge(found.get(i.backupBadge), "backup badge")),
+    report("operator badge", checkOperatorBadge(found.get(i.operatorBadge), i.ownerBadge)),
+  ].every(Boolean);
+  if (!ok) throw new Error("badge checks failed (see above)");
+}
+
+function warnCaps(i: GateInputs): void {
+  const raw = (process.env.NFT_MINT_DAILY_CAP ?? "").trim();
+  if (/^\d+$/.test(raw) && Number(raw) > i.dailyCap) {
+    console.log(`  ! GATE_DAILY_CAP ${i.dailyCap} is below the server's NFT_MINT_DAILY_CAP ${raw}: the gate would refuse mints the server starts.`);
+  }
+}
+
+function printInputs(i: GateInputs): void {
+  console.log(`  collection     ${i.collection}`);
+  console.log(`  owner badge    ${i.ownerBadge}`);
+  console.log(`  backup badge   ${i.backupBadge}`);
+  console.log(`  operator badge ${i.operatorBadge}`);
+  console.log(`  daily cap      ${i.dailyCap}\n`);
 }
 
 /** --badges: print and preview the badge-creation manifests. Never signs. */
-async function badges() {
+async function badges(): Promise<void> {
+  await requireCustody();
   const ownerBadge = (process.env.GATE_OWNER_BADGE ?? "").trim();
   const backupAccount = (process.env.GATE_BACKUP_ACCOUNT ?? "").trim();
-  if (!ACCOUNT) throw new Error("no signer account configured (the operator badge goes there)");
   const manifests: Array<[string, string]> = [
-    ["Operator badge (to the server account " + ACCOUNT + ")", buildOperatorBadgeManifest(ownerBadge, ACCOUNT)],
-    ["Backup owner badge (to " + backupAccount + ")", buildBackupBadgeManifest(backupAccount)],
+    [`Operator badge → server account ${ACCOUNT} (custody proven above)`, buildOperatorBadgeManifest(ownerBadge, ACCOUNT, IS_MAINNET)],
+    [`Backup owner badge → ${backupAccount}`, buildBackupBadgeManifest(backupAccount, IS_MAINNET)],
   ];
   for (const [title, m] of manifests) {
     const p = await preview(m);
@@ -120,25 +180,44 @@ async function badges() {
   console.log("\n  Sign each in the wallet (it adds the fee). Register both badges before step 3.\n");
 }
 
+/** --verify: strict read-only check of a deployed gate. Needs no key. */
+async function verify(component: string): Promise<void> {
+  const pkg = argValue("--package");
+  if (!pkg) throw new Error("--verify needs --package <package address> (from your own record of the publish)");
+  const inputs = readGateInputs(process.env, IS_MAINNET);
+  printInputs(inputs);
+  const found = await details([component, pkg]);
+  let ok = report(`gate ${component}`, checkGateReadBack(found.get(component), inputs, pkg));
+  const dir = argValue("--artifacts");
+  if (dir) ok = report(`package ${pkg}`, checkPackageCode(found.get(pkg), blobHash(loadArtifactsChecked(dir).wasm))) && ok;
+  else console.log("  ! no --artifacts: the package's code was not compared with the CI build");
+  if (!ok) {
+    console.error("\n  ✖ Verify failed. Do NOT wire this gate (step 4).\n");
+    process.exit(1);
+  }
+  console.log("\n  ✓ Verify passed.\n");
+}
+
 async function main() {
   if (process.argv.includes("--badges")) return badges();
+  const verifyTarget = argValue("--verify");
+  if (verifyTarget) return verify(verifyTarget);
+
   console.log(`\n  Mint gate — step 3 (${NETWORK_NAME}) — ${APPLY ? "APPLY" : "dry run"}\n`);
+  if (APPLY) await requireCustody();
 
   const inputs = readGateInputs(process.env, IS_MAINNET);
-  console.log(`  collection     ${inputs.collection}`);
-  console.log(`  owner badge    ${inputs.ownerBadge}`);
-  console.log(`  backup badge   ${inputs.backupBadge}`);
-  console.log(`  operator badge ${inputs.operatorBadge}`);
-  console.log(`  daily cap      ${inputs.dailyCap}\n`);
+  printInputs(inputs);
+  warnCaps(inputs);
 
   const dir = argValue("--artifacts");
   if (!dir) throw new Error("--artifacts <dir> is required (the scrypto-build-<sha> CI artifact)");
-  const art = loadGateArtifacts(dir);
-  console.log(`  ✓ artifacts match SHA256SUMS  wasm ${art.wasmSha256.slice(0, 16)}…  rpd ${art.rpdSha256.slice(0, 16)}…`);
+  const art = loadArtifactsChecked(dir);
 
-  await checkAddressesExist(inputs);
+  await checkBadges(inputs);
 
-  const publish = buildPublishManifest(await rpdToManifestValue(art.rpd), blobHash(art.wasm));
+  const wasmBlobHash = blobHash(art.wasm);
+  const publish = buildPublishManifest(await rpdToManifestValue(art.rpd), wasmBlobHash);
   const pre = await preview(publish, [art.wasm]);
   console.log(`  ${pre.ok ? "✓" : "✖"} publish preview: ${pre.detail}`);
   if (!pre.ok) process.exit(1);
@@ -149,8 +228,6 @@ async function main() {
     console.log("\n  Dry run only. Nothing signed. Re-run with --apply to publish and instantiate.\n");
     return;
   }
-
-  if (!ACCOUNT) throw new Error("no signer account configured");
 
   const publishHash = await signAndSubmitWithBlobs(publish, [art.wasm], "deploy");
   const published = await waitForCommit(publishHash);
@@ -174,22 +251,24 @@ async function main() {
   if (!component) throw new Error(`no component address in ${instHash}`);
   console.log(`  ✓ gate ${component}  ${DASHBOARD_URL}/transaction/${instHash}`);
 
-  const details = await gateway("/state/entity/details", { addresses: [component] });
-  const check = checkGateReadBack(details.items?.[0], inputs);
-  for (const l of check.lines) console.log(`    ${l}`);
+  const found = await details([component, packageAddress]);
+  const ok = [
+    report("read-back", checkGateReadBack(found.get(component), inputs, packageAddress)),
+    report("package code", checkPackageCode(found.get(packageAddress), wasmBlobHash)),
+  ].every(Boolean);
 
   saveDeployState({
     mintGate: {
       packageAddress, publishTx: publishHash, wasmSha256: art.wasmSha256, rpdSha256: art.rpdSha256,
-      component, instantiateTx: instHash, ...inputs, readBackOk: check.ok,
+      component, instantiateTx: instHash, ...inputs, readBackOk: ok,
     },
   });
-  if (!check.ok) {
+  if (!ok) {
     console.error("\n  ✖ Read-back failed. Do NOT wire this gate (step 4). See docs/MINT-GATE.md.\n");
     process.exit(1);
   }
   console.log("\n  Step 3 done. The gate is paused with an empty allowlist and cannot mint yet.");
-  console.log("  Next: step 4 (allowlist, re-point, unpause, server env). See docs/MINT-GATE.md.\n");
+  console.log(`  Before step 4, run --verify ${component} --package ${packageAddress} on your own machine.\n`);
 }
 
 main().catch((err) => {
