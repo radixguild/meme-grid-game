@@ -283,6 +283,18 @@ fn is_auth_failure(receipt: &TransactionReceipt) {
     });
 }
 
+/// An auth failure whose failed rules name `role` (e.g. the collection's `minter`, the gate's
+/// `operator`), so a test cannot pass because a DIFFERENT role refused the call.
+fn is_auth_failure_on_role(receipt: &TransactionReceipt, role: &str) {
+    let needle = format!("RoleKey {{ key: \"{role}\" }}");
+    receipt.expect_specific_failure(|e| {
+        matches!(
+            e,
+            RuntimeError::SystemModuleError(SystemModuleError::AuthError(..))
+        ) && format!("{e:?}").contains(&needle)
+    });
+}
+
 // ── Wiring: the re-point is what retires the raw minter badge ───────────
 
 #[test]
@@ -291,8 +303,9 @@ fn before_repoint_gate_cannot_mint_and_raw_badge_can() {
     set_entry(&mut t, "first_grid", "common").expect_commit_success();
     owner_call(&mut t, "unpause", manifest_args!()).expect_commit_success();
 
-    // The gate is not yet the collection's minter: the resource refuses it.
-    is_auth_failure(&op_mint(&mut t, "first_grid", 1));
+    // The gate is not yet the collection's minter: the RESOURCE's `minter` role refuses it
+    // (not the gate's `operator` role, which the same badge passes after the re-point).
+    is_auth_failure_on_role(&op_mint(&mut t, "first_grid", 1), "minter");
     // Today's live state: the raw minter badge mints arbitrary data with no on-chain check.
     raw_badge_mint(&mut t, "anything_1").expect_commit_success();
 }
@@ -320,7 +333,7 @@ fn after_repoint_gate_mints_catalog_data_and_raw_badge_cannot() {
         "NFT data must come from the allowlist entry, not the caller"
     );
 
-    is_auth_failure(&raw_badge_mint(&mut t, "anything_2"));
+    is_auth_failure_on_role(&raw_badge_mint(&mut t, "anything_2"), "minter");
 
     let s = status(&mut t);
     assert_eq!(s.total_minted, 1);
@@ -341,7 +354,7 @@ fn only_the_owner_badge_can_repoint_the_collection_minter() {
         .set_main_role(t.collection, "minter", rule!(require(t.operator_badge)))
         .build();
     let signer = t.server.signer();
-    is_auth_failure(&t.ledger.execute_manifest(manifest, signer));
+    is_auth_failure_on_role(&t.ledger.execute_manifest(manifest, signer), "minter_updater");
 }
 
 // ── A stolen operator badge ─────────────────────────────────────────────
@@ -453,8 +466,8 @@ fn rotating_the_operator_role_revokes_a_stolen_badge() {
     let signer = t.owner.signer();
     t.ledger.execute_manifest(manifest, signer).expect_commit_success();
 
-    // The old badge no longer mints.
-    is_auth_failure(&op_mint(&mut t, "first_grid", 1));
+    // The old badge no longer mints: the gate's `operator` role refuses it.
+    is_auth_failure_on_role(&op_mint(&mut t, "first_grid", 1), "operator");
 
     // The new one does.
     let server = t.server;
@@ -551,13 +564,16 @@ fn no_badge_no_access() {
     let mut t = setup();
     let stranger = new_actor(&mut t.ledger);
     let player = t.player.account;
-    is_auth_failure(&call_gate(
-        &mut t,
-        &stranger,
-        None,
-        "mint",
-        manifest_args!(player, "first_grid".to_string(), 1u64),
-    ));
+    is_auth_failure_on_role(
+        &call_gate(
+            &mut t,
+            &stranger,
+            None,
+            "mint",
+            manifest_args!(player, "first_grid".to_string(), 1u64),
+        ),
+        "operator",
+    );
     is_auth_failure(&call_gate(&mut t, &stranger, None, "pause", manifest_args!()));
     // Reads are public.
     let entry = {
@@ -591,8 +607,10 @@ fn same_unlock_cannot_mint_twice_and_same_key_mints_for_many_unlocks() {
 fn refused_mints_do_not_use_up_the_daily_cap() {
     let mut t = setup(); // cap 3
     op_mint(&mut t, "first_grid", 1).expect_commit_success();
-    op_mint(&mut t, "first_grid", 1).expect_commit_failure();
-    op_mint(&mut t, "nope", 2).expect_commit_failure();
+    op_mint(&mut t, "first_grid", 1)
+        .expect_commit_failure_containing_error("MintGate: local id already minted");
+    op_mint(&mut t, "nope", 2)
+        .expect_commit_failure_containing_error("MintGate: game_key is not allowlisted");
     op_mint(&mut t, "first_grid", 2).expect_commit_success();
     op_mint(&mut t, "first_grid", 3).expect_commit_success();
     assert_eq!(status(&mut t).minted_today, 3);
@@ -608,6 +626,17 @@ fn removed_key_can_no_longer_be_minted() {
     assert_eq!(status(&mut t).allowlisted_keys, 1);
     owner_call(&mut t, "remove_entry", manifest_args!("meme_lord".to_string()))
         .expect_commit_failure_containing_error("MintGate: game_key is not allowlisted");
+}
+
+#[test]
+fn mints_to_a_preallocated_account() {
+    // Real players' accounts are preallocated (virtual) until first use; the recipient check
+    // must accept them, not only allocated accounts.
+    let mut t = setup();
+    let (_pk, _sk, virtual_player) = t.ledger.new_preallocated_account();
+    server_call(&mut t, "mint", manifest_args!(virtual_player, "first_grid".to_string(), 1u64))
+        .expect_commit_success();
+    assert_eq!(t.ledger.get_component_balance(virtual_player, t.collection), dec!(1));
 }
 
 #[test]
@@ -679,6 +708,8 @@ fn instantiate_rejects_overlapping_badges_and_oversized_cap() {
         (c, o, b, b, 3, "MintGate: operator badge must differ"),
         (o, c, b, op, 3, "MintGate: collection must be a non-fungible resource"),
         (c, o, b, op, MAX_DAILY_CAP + 1, "MintGate: daily_cap above MAX_DAILY_CAP"),
+        // A non-fungible collection also passed as the operator badge.
+        (c, o, b, c, 3, "MintGate: the collection cannot also be a badge"),
     ];
     for (collection, owner, backup, operator, cap, needle) in cases {
         let manifest = ManifestBuilder::new()
