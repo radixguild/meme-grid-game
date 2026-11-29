@@ -108,9 +108,8 @@ minter badge out of the server account (step 5; it cannot be recalled), locking 
 updater rules, and the gate's own `lock_owner` (test:
 `a_locked_owner_rule_cannot_be_reclaimed_but_the_collection_can_cut_the_gate_off`).
 
-**Rehearsal.** None of this has been rehearsed on Stokenet. `deploy-mint-gate.ts` runs there too
-(`RADIX_NETWORK=stokenet`; any collection is accepted off mainnet). A full Stokenet run of steps
-3–4, including the reverse re-point, would test the recovery step end to end before mainnet.
+**Rehearsal.** None of this has been rehearsed on Stokenet. A full Stokenet run of steps 3–4,
+including the reverse re-point, would test the recovery step end to end before mainnet.
 
 3. **Deploy the gate.** Publish the `meme_mint_gate` package from a CI artifact
    (`scrypto-build.yml` publishes `meme_mint_gate.wasm`/`.rpd` with `SHA256SUMS`), then call
@@ -118,32 +117,13 @@ updater rules, and the gate's own `lock_owner` (test:
    daily_cap)`. It starts paused with an empty allowlist. Read the component back from the
    Gateway: the owner role's `updater` should read `Owner`; `None` would mean a fixed rule.
 
-   Runbook (tooling: `server/src/services/deploy-mint-gate.ts`, helpers in
-   `mint-gate-deploy.ts`; both dry-run by default):
-
-   a. **Badges.** `deploy-mint-gate.ts --badges` (with `GATE_OWNER_BADGE`,
-      `GATE_BACKUP_ACCOUNT`) prints and previews two wallet manifests. The **operator badge**
-      (supply 1) goes to the server's signing account. It cannot be withdrawn, the owner badge
-      can recall it, and both of those rules are locked. The recaller is that one owner badge, so with
-      the proposed assignment the operator badge, the gate and the collection all rest on it until
-      step 6. A plain badge without these roles would let a stolen server key move it (rotating
-      `operator` still revokes it). Ledger test:
-      `hardened_operator_badge_mints_cannot_move_and_owner_can_recall`. The **backup owner
-      badge** (supply 1, movable) goes to the account you name. Both manifests passed a mainnet
-      `/transaction/preview` on 2026-11-29 with fixture accounts. You sign both in the wallet,
-      then add both badges to the registry.
-   b. **Artifacts.** Download `scrypto-build-<sha>` for the merged `main` commit (`gh run
-      download`). The script checks `meme_mint_gate.wasm`/`.rpd` against its `SHA256SUMS`.
-   c. **Dry run.** Set `GATE_COLLECTION`, `GATE_OWNER_BADGE`, `GATE_BACKUP_BADGE`,
-      `GATE_OPERATOR_BADGE` and `GATE_DAILY_CAP`, then run `deploy-mint-gate.ts --artifacts
-      <dir>`. It checks the inputs, checks that all four addresses exist, previews the publish
-      and prints the instantiate manifest.
-   d. **Apply** (you): the same command with `--apply`. The server key pays the fees; neither
-      transaction needs or grants a badge. It then reads the gate back and fails loudly unless:
-      the owner role is updatable and names both badges, the operator role names the operator
-      badge, the state fields are named, the gate is paused, and the cap is as asked. Results are
-      written to `deploy-state.json` `mintGate`. If you would rather sign the instantiate in a
-      wallet, use the printed manifest.
+   **Operator badge recipe.** Supply 1, deposited into the server's signing account, with
+   withdrawing denied, recall allowed to the owner badge, and both of those rules locked (ledger
+   test: `hardened_operator_badge_mints_cannot_move_and_owner_can_recall`). A stolen server key
+   then cannot move the badge, and the owner can take it back. The recaller is that one owner
+   badge, so with the proposed assignment the operator badge, the gate and the collection all rest
+   on it until step 6. A plain badge without these roles would let a stolen server key move it
+   (rotating `operator` still revokes it). The deploy tooling for this step is in a separate PR.
 4. **Load the allowlist and switch the server.** Owner calls `set_entry` once per catalog key
    (`server/src/game/nfts.ts`). Then, in ONE owner transaction: a proof of the collection owner
    badge, `SET_ROLE` on the collection (`Main`, `minter`,
