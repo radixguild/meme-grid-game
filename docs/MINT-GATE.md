@@ -99,6 +99,30 @@ carry no `lock_fee` (the wallet adds it).
    `MemeGridMintGate::instantiate(collection, owner_badge, backup_badge, operator_badge,
    daily_cap)`. It starts paused with an empty allowlist. Read the component back from the
    Gateway: the owner role's `updater` should read `Owner`; `None` would mean a fixed rule.
+
+   Runbook (tooling: `server/src/services/deploy-mint-gate.ts`, helpers in
+   `mint-gate-deploy.ts`; both dry-run by default):
+
+   a. **Badges.** `deploy-mint-gate.ts --badges` (with `GATE_OWNER_BADGE`,
+      `GATE_BACKUP_ACCOUNT`) prints and previews two wallet manifests. The **operator badge**
+      (supply 1) goes to the server's signing account. It cannot be withdrawn, the owner badge
+      can recall it, and both of those rules are locked. Ledger test:
+      `hardened_operator_badge_mints_cannot_move_and_owner_can_recall`. The **backup owner
+      badge** (supply 1, movable) goes to the account you name. Both manifests passed a mainnet
+      `/transaction/preview` on 2026-11-29 with fixture accounts. You sign both in the wallet,
+      then add both badges to the registry.
+   b. **Artifacts.** Download `scrypto-build-<sha>` for the merged `main` commit (`gh run
+      download`). The script checks `meme_mint_gate.wasm`/`.rpd` against its `SHA256SUMS`.
+   c. **Dry run.** Set `GATE_COLLECTION`, `GATE_OWNER_BADGE`, `GATE_BACKUP_BADGE`,
+      `GATE_OPERATOR_BADGE` and `GATE_DAILY_CAP`, then run `deploy-mint-gate.ts --artifacts
+      <dir>`. It checks the inputs, checks that all four addresses exist, previews the publish
+      and prints the instantiate manifest.
+   d. **Apply** (you): the same command with `--apply`. The server key pays the fees; neither
+      transaction needs or grants a badge. It then reads the gate back and fails loudly unless:
+      the owner role is updatable and names both badges, the operator role names the operator
+      badge, the state fields are named, the gate is paused, and the cap is as asked. Results are
+      written to `deploy-state.json` `mintGate`. If you would rather sign the instantiate in a
+      wallet, use the printed manifest.
 4. **Load the allowlist and switch the server.** Owner calls `set_entry` once per catalog key
    (`server/src/game/nfts.ts`). Then, in ONE owner transaction: a proof of the collection owner
    badge, `SET_ROLE` on the collection (`Main`, `minter`,
