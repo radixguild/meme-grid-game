@@ -102,6 +102,17 @@ carry no `lock_fee` (the wallet adds it).
 6. **Collection updaters.** Owner re-points the collection's `minter_updater`,
    `burner_updater` and `non_fungible_data_updater_updater` to owner badge **or** backup badge
    (later a DAO badge), so losing the one collection owner badge no longer freezes them.
+   An option to weigh here, not chosen: Radix's native Access Controller (engine blueprint
+   `AccessController`, scrypto 1.3.1: `create`, `create_proof`, `lock_primary_role`,
+   `initiate_recovery_as_*`, `timed_confirm_recovery`) can hold the owner badge behind primary,
+   recovery and confirmation roles, instead of a hand-rolled backup badge.
+
+## What is native and what is custom
+
+Minting, NFT storage, role rules and badge checks are the Radix engine's own (a native
+non-fungible resource and its role assignment). The gate adds only what an access rule cannot
+express: counting mints per day, a pause flag, and an allowlist of NFT data. A rule can require
+a badge or a signature; it cannot count.
 
 ## Server change (behind a flag)
 
