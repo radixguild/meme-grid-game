@@ -16,6 +16,7 @@ import { RadixEngineToolkit, NetworkId } from "@radixdlt/radix-engine-toolkit";
 import { getMintPath, buildGateMintManifest, buildNftLocalId, gateHoldFromState, classifyGateFailure } from "../nft-minter";
 import { NFT_CATALOG } from "../../game/nfts";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
+import { nftMinterRequired } from "../../config/env";
 
 // ⚠️ NOT a gate and NOT an operator badge. These are real, public mainnet
 // addresses (the live meme-nfts component and the live collection resource),
@@ -184,5 +185,24 @@ describe("classifyGateFailure", () => {
     assert.equal(classifyGateFailure(failure('PanicMessage("MintGate: local id already minted")')), null);
     assert.equal(classifyGateFailure(failure('PanicMessage("MintGate: game_key is not allowlisted")')), null);
     assert.equal(classifyGateFailure(failure("")), null);
+  });
+});
+
+describe("nftMinterRequired (worker start check follows the mint path)", () => {
+  it("resource path needs the raw-badge pair; gate path needs the gate pair only", () => {
+    for (const flag of [undefined, "", "0", "false"]) {
+      setGateEnv(flag);
+      assert.deepEqual(nftMinterRequired(), ["NFT_RESOURCE", "NFT_MINTER_BADGE"], String(flag));
+    }
+    for (const flag of ["1", "true"]) {
+      setGateEnv(flag);
+      assert.deepEqual(nftMinterRequired(), ["NFT_MINT_GATE_COMPONENT", "NFT_MINT_OPERATOR_BADGE"], flag);
+    }
+  });
+
+  it("an unrecognised flag requires nothing, so the worker starts and logs it as misconfigured", () => {
+    setGateEnv("on");
+    assert.deepEqual(nftMinterRequired(), []);
+    assert.equal(getMintPath().mode, "misconfigured");
   });
 });

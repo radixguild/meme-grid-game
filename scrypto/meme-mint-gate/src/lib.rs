@@ -12,8 +12,8 @@
 //! mint passes through `mint` below, and the raw minter badge no longer mints.
 //!
 //! What `mint` enforces, for every caller, including a stolen operator badge:
-//!   - the gate is not paused (a pause is set by the `pauser` role or the owner, and lifted
-//!     only by the owner);
+//!   - the gate is not paused (a pause is set by the owner or the `pauser` role, which starts
+//!     as deny-all, and lifted only by the owner);
 //!   - a per-UTC-day cap on mints (`daily_cap`, set only by the owner, at most `MAX_DAILY_CAP`);
 //!   - the achievement key is on the owner-maintained allowlist, and the NFT's name,
 //!     description, rarity and icon come from that allowlist entry, not from the caller;
@@ -176,8 +176,10 @@ mod meme_grid_mint_gate {
         roles {
             // The server's badge. Mint only. Re-pointed by the owner to revoke a stolen badge.
             operator => updatable_by: [OWNER];
-            // Pause only. Starts as the owner rule; the owner can later hand it to a separate
-            // guardian badge without giving that badge any other power.
+            // Pause only. Starts as deny-all (the owner can always pause through OWNER); the owner
+            // can hand it to a separate guardian badge without giving that badge any other power.
+            // Not a copy of the owner rule: a copy would keep an old owner badge able to pause
+            // after the owner rule is rotated away from it.
             pauser   => updatable_by: [OWNER];
         },
         methods {
@@ -262,10 +264,10 @@ mod meme_grid_mint_gate {
             // Updatable, never Fixed: `Fixed` shows on-chain as `updater: "None"` and is what
             // stranded the v1 vault. The owner rule can re-point itself (set_owner_role), so
             // either badge can replace a lost or compromised other one.
-            .prepare_to_globalize(OwnerRole::Updatable(owner_rule.clone()))
+            .prepare_to_globalize(OwnerRole::Updatable(owner_rule))
             .roles(roles!(
                 operator => rule!(require(operator_badge));
-                pauser   => owner_rule;
+                pauser   => rule!(deny_all);
             ))
             .metadata(metadata!(
                 init {

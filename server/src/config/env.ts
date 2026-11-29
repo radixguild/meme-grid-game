@@ -42,13 +42,20 @@ const ROLA_REQUIRED = [
   "ROLA_ALLOWED_ORIGINS",
 ];
 
-// Minting goes straight to the resource, not through the NFT component — see
-// buildMintManifest for why the component can't mint. NFT_COMPONENT is not
-// required (and is unused by the mint path).
-const NFT_MINTER_REQUIRED = [
-  "NFT_RESOURCE",
-  "NFT_MINTER_BADGE",
-];
+// What the NFT mint worker needs depends on its mint path (services/nft-minter.ts,
+// getMintPath). Resource path (default): it mints straight off the resource with
+// the raw minter badge (buildMintManifest), so NFT_RESOURCE + NFT_MINTER_BADGE.
+// Gate path (NFT_MINT_VIA_GATE=1|true): it calls the mint gate with the operator
+// badge, so NFT_MINT_GATE_COMPONENT + NFT_MINT_OPERATOR_BADGE, and the raw-badge
+// pair is not needed. Any other flag value is left to getMintPath, which logs it
+// as misconfigured and mints nothing; the worker still starts so that log appears.
+// NFT_COMPONENT is not required by either path.
+export function nftMinterRequired(): string[] {
+  const flag = (process.env.NFT_MINT_VIA_GATE ?? "").trim().toLowerCase();
+  if (flag === "1" || flag === "true") return ["NFT_MINT_GATE_COMPONENT", "NFT_MINT_OPERATOR_BADGE"];
+  if (flag === "" || flag === "0" || flag === "false") return ["NFT_RESOURCE", "NFT_MINTER_BADGE"];
+  return [];
+}
 
 function checkPresent(names: string[]): string[] {
   return names.filter((n) => !process.env[n]);
@@ -93,7 +100,7 @@ export function validateEnv(): RequiredEnvCheck {
   const missingRola = checkPresent(rolaRequired);
   if (missingRola.length) optional["ROLA auth (proof-of-ownership sessions)"] = missingRola;
 
-  const missingNft = checkPresent(NFT_MINTER_REQUIRED);
+  const missingNft = checkPresent(nftMinterRequired());
   if (missingNft.length) optional["NFT mint worker"] = missingNft;
 
   return { fatal, optional };

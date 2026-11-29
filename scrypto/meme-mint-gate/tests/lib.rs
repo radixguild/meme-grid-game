@@ -598,8 +598,10 @@ fn backup_badge_alone_can_act_as_owner_and_replace_a_lost_owner_badge() {
         .execute_manifest(manifest, backup.signer())
         .expect_commit_success();
 
-    // The lost owner badge no longer acts as owner.
+    // The lost owner badge no longer acts as owner, and keeps no pause power either: `pauser`
+    // starts as deny-all rather than as a copy of the owner rule.
     is_auth_failure(&owner_call(&mut t, "set_daily_cap", manifest_args!(1u32)));
+    is_auth_failure(&owner_call(&mut t, "pause", manifest_args!()));
 
     // The replacement does.
     call_gate(&mut t, &backup, Some(replacement), "set_daily_cap", manifest_args!(1u32))
@@ -654,6 +656,66 @@ fn no_badge_no_access() {
     assert_eq!(entry.map(|e| e.rarity), Some("common".to_string()));
 }
 
+#[test]
+fn a_locked_owner_rule_cannot_be_reclaimed_but_the_collection_can_cut_the_gate_off() {
+    // The theft case docs/MINT-GATE.md warns about: a thief with the BACKUP badge makes the owner
+    // rule theirs alone and locks it. The real owner badge cannot take the gate back...
+    let mut t = setup();
+    let (backup, backup_badge) = (t.backup, t.backup_badge);
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_proof_from_account_of_amount(backup.account, backup_badge, dec!(1))
+        .set_owner_role(t.gate, rule!(require(backup_badge)))
+        .lock_owner_role(t.gate)
+        .build();
+    t.ledger.execute_manifest(manifest, backup.signer()).expect_commit_success();
+
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_proof_from_account_of_amount(t.owner.account, t.owner_badge, dec!(1))
+        .set_owner_role(t.gate, rule!(require(t.owner_badge)))
+        .build();
+    let signer = t.owner.signer();
+    t.ledger.execute_manifest(manifest, signer).expect_commit_failure();
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_proof_from_account_of_amount(backup.account, backup_badge, dec!(1))
+        .set_owner_role(t.gate, rule!(require(t.owner_badge)))
+        .build();
+    t.ledger.execute_manifest(manifest, backup.signer()).expect_commit_failure();
+
+    // ...but the collection's owner badge can re-point the collection's minter away from the gate.
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_proof_from_account_of_amount(t.owner.account, t.owner_badge, dec!(1))
+        .set_main_role(t.collection, "minter", rule!(deny_all))
+        .build();
+    let signer = t.owner.signer();
+    t.ledger.execute_manifest(manifest, signer).expect_commit_success();
+    is_auth_failure_on_role(&op_mint(&mut t, "first_grid", 1), "minter");
+}
+
+#[test]
+fn collection_minter_can_be_repointed_back_from_the_gate_to_the_raw_badge() {
+    // The step-4 rollback: the owner badge undoes the re-point.
+    let mut t = setup();
+    op_mint(&mut t, "first_grid", 1).expect_commit_success();
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_proof_from_account_of_amount(t.owner.account, t.owner_badge, dec!(1))
+        .set_main_role(
+            t.collection,
+            "minter",
+            rule!(require(t.minter_badge) || require(t.owner_badge)),
+        )
+        .build();
+    let signer = t.owner.signer();
+    t.ledger.execute_manifest(manifest, signer).expect_commit_success();
+
+    raw_badge_mint(&mut t, "anything_9").expect_commit_success();
+    is_auth_failure_on_role(&op_mint(&mut t, "first_grid", 2), "minter");
+}
+
 // ── Mint checks ─────────────────────────────────────────────────────────
 
 #[test]
@@ -702,6 +764,39 @@ fn mints_to_a_preallocated_account() {
     server_call(&mut t, "mint", manifest_args!(virtual_player, "first_grid".to_string(), 1u64))
         .expect_commit_success();
     assert_eq!(t.ledger.get_component_balance(virtual_player, t.collection), dec!(1));
+}
+
+#[test]
+fn several_mints_in_one_transaction_cannot_pass_the_cap() {
+    let mut t = setup(); // cap 3
+    let (server, player, gate, badge) = (t.server, t.player.account, t.gate, t.operator_badge);
+    let mut b = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_proof_from_account_of_amount(server.account, badge, dec!(1));
+    for id in 1..=4u64 {
+        b = b.call_method(gate, "mint", manifest_args!(player, "first_grid".to_string(), id));
+    }
+    t.ledger
+        .execute_manifest(b.build(), server.signer())
+        .expect_commit_failure_containing_error("MintGate: daily cap reached");
+    // The whole transaction reverted: nothing minted, nothing counted.
+    assert_eq!(player_nfts(&mut t), dec!(0));
+    assert_eq!(status(&mut t).minted_today, 0);
+}
+
+#[test]
+fn a_recipient_refusing_deposits_aborts_the_mint_without_using_the_cap() {
+    let mut t = setup();
+    let player = t.player;
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .call_method(player.account, "set_default_deposit_rule", manifest_args!(DefaultDepositRule::Reject))
+        .build();
+    t.ledger.execute_manifest(manifest, player.signer()).expect_commit_success();
+
+    op_mint(&mut t, "first_grid", 1).expect_commit_failure();
+    assert_eq!(player_nfts(&mut t), dec!(0));
+    assert_eq!(status(&mut t).minted_today, 0);
 }
 
 #[test]
