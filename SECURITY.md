@@ -102,7 +102,8 @@ See [`docs/VAULT-V1-LOST.md`](docs/VAULT-V1-LOST.md).
 ## Open risks
 
 These are known risks the maintainer has not accepted. They are disclosed here and in
-[`STATE.md`](./STATE.md) so that nobody relies on them being fixed.
+[`STATE.md`](./STATE.md) so that nobody relies on them being fixed. If you find one of them is
+worse than its entry says, report it privately as above.
 
 ### The server's hot key holds the NFT minter badge
 
@@ -111,15 +112,21 @@ These are known risks the maintainer has not accepted. They are disclosed here a
   "Disclosures"; `PROVENANCE.md`; `server/src/services/signer.ts`, `withLockFee`).
 - **What a stolen key could do:** mint any number of NFTs with any data into the live
   collection. The server mints directly off the resource, so the daily cap
-  (`NFT_MINT_DAILY_CAP`) and the server's checks apply only to the server's own mints, not to
-  the badge (`scrypto/meme-nfts/src/lib.rs`, the comment above `mint_roles`). It could also
-  spend whatever XRD the account holds.
-- **What limits it today** *(read from the Radix Gateway on 2026-11-29, resource
-  `resource_rdx1n2mt0t39c2ky2r99t39e78f9zmn8kxyngewutzrfmlku0sl0qv6gsf`)*: the collection's
-  mint rule is the minter badge or the owner badge, and only the owner badge can change it
-  (`minter_updater`). Burning and NFT data updates are denied, and only the owner badge can
-  change either. The owner badge is held cold, and one exists (supply 1), so it is also a
-  single point of failure for those changes.
+  (`NFT_MINT_DAILY_CAP`) and the server's other checks apply only to the server's own mints,
+  not to the badge (`server/src/services/nft-minter.ts`); the live, badge-gated rule allows
+  minting with no on-chain validation (`scrypto/meme-nfts/src/lib.rs`, the comment above
+  `mint_roles`, which describes the live rule). It could also move anything else the account
+  holds, including its XRD and the minter badge itself, which cannot be recalled. Cutting off a
+  moved badge takes the owner badge changing the mint rule; no such change has been tested.
+- **What limits it today** *(read from the Radix Gateway on 2026-11-29)*: on the collection
+  (`resource_rdx1n2mt0t39c2ky2r99t39e78f9zmn8kxyngewutzrfmlku0sl0qv6gsf`) the mint rule is the
+  minter badge or the owner badge, and only the owner badge can change it (`minter_updater`).
+  Burning and NFT data updates are denied, and only the owner badge can change either. One
+  owner badge exists (supply 1,
+  `resource_rdx1thsd3yggc8upqh3eent2l8tlre6jescjflqxln87rl2uu079vejyew`), so it is a single
+  point of failure for those changes. The minter badge can be withdrawn and cannot be recalled.
+  The operator states the owner badge is held in a cold account (`PROVENANCE.md`); the Gateway
+  read does not show that.
 - **Status:** open as of 2026-11-29. No fix is in place.
 
 ## Scope reminder
