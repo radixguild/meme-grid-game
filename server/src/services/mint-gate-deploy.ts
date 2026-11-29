@@ -226,15 +226,81 @@ export function checkGateReadBack(item: any, i: GateInputs, expectedPackage: str
 }
 
 /**
- * The package's code is the CI build: the Gateway's code_hash_hex is
- * blake2b-256 of the wasm (checked 2026-11-29 against the live meme-nfts
- * package, whose code_hex hashes to its code_hash_hex), the same as blobHash.
+ * Method-to-role auth of the blueprint, as `enable_method_auth!` in
+ * scrypto/meme-mint-gate/src/lib.rs declares it. This lives in the package
+ * DEFINITION (.rpd), not in the wasm, so pinning the code hash alone would
+ * pass a package with the CI wasm and a doctored definition.
  */
-export function checkPackageCode(pkgItem: any, wasmBlobHash: string): Check {
+export const EXPECTED_METHOD_AUTH: Record<string, "Public" | string[]> = {
+  mint: ["operator"],
+  pause: ["pauser", "_owner_"],
+  unpause: ["_owner_"],
+  set_daily_cap: ["_owner_"],
+  set_entry: ["_owner_"],
+  remove_entry: ["_owner_"],
+  status: "Public",
+  get_entry: "Public",
+};
+export const EXPECTED_ROLES = ["operator", "pauser"];
+
+const sameSet = (a: unknown, b: string[]) =>
+  Array.isArray(a) && a.length === b.length && b.every((x) => a.includes(x));
+
+/**
+ * The package is the CI build, code AND definition:
+ *  - code: the Gateway's code_hash_hex is blake2b-256 of the wasm (checked
+ *    2026-11-29 against the live meme-nfts package, whose code_hex hashes to
+ *    its code_hash_hex), the same as blobHash;
+ *  - definition: exactly one blueprint, MemeGridMintGate, whose locked auth
+ *    template is EXPECTED_METHOD_AUTH / EXPECTED_ROLES (each role updatable by
+ *    the owner only), functions open (instantiate), and royalties off and
+ *    locked. Shapes as the Gateway returns them for the live meme-nfts package.
+ */
+export function checkPackage(pkgItem: any, wasmBlobHash: string): Check {
   const c = checker();
-  const codes: any[] = pkgItem?.details?.codes?.items ?? [];
+  const d = pkgItem?.details;
+  const codes: any[] = d?.codes?.items ?? [];
   if (codes.length === 1 && codes[0]?.code_hash_hex === wasmBlobHash) c.pass(`package code hash = CI wasm (${wasmBlobHash.slice(0, 16)}…)`);
   else c.fail(`package code hash ${JSON.stringify(codes.map((x) => x?.code_hash_hex))} ≠ CI wasm ${wasmBlobHash}`);
+
+  const bps: any[] = d?.blueprints?.items ?? [];
+  if (bps.length !== 1 || d?.blueprints?.total_count !== 1 || bps[0]?.name !== "MemeGridMintGate") {
+    c.fail(`package blueprints = ${JSON.stringify(bps.map((b) => b?.name))} (expected exactly ["MemeGridMintGate"])`);
+    return c.done();
+  }
+  const bp = bps[0];
+  const t = bp.auth_template;
+  if (t?.method_auth_type === "StaticRoleDefinition" && t?.function_auth_type === "AllowAll" && bp.auth_template_is_locked === true) {
+    c.pass("auth template: static role definition, locked; functions open");
+  } else {
+    c.fail(`auth template: method_auth_type ${JSON.stringify(t?.method_auth_type)}, function_auth_type ${JSON.stringify(t?.function_auth_type)}, locked ${JSON.stringify(bp.auth_template_is_locked)}`);
+  }
+
+  const roles = t?.method_roles?.roles ?? {};
+  const roleNames = Object.keys(roles);
+  if (sameSet(roleNames, EXPECTED_ROLES) && EXPECTED_ROLES.every((r) => sameSet(roles[r]?.updater_roles, ["_owner_"]))) {
+    c.pass("roles: operator and pauser, each updatable by the owner only");
+  } else {
+    c.fail(`roles: ${JSON.stringify(roles)} (expected operator and pauser, updater [_owner_])`);
+  }
+
+  const map = t?.method_roles?.method_accessibility_map ?? {};
+  const wrong: string[] = [];
+  const methods = Object.keys(EXPECTED_METHOD_AUTH);
+  for (const m of new Set([...methods, ...Object.keys(map)])) {
+    const want = EXPECTED_METHOD_AUTH[m];
+    const got = map[m];
+    const ok = want === undefined ? false
+      : want === "Public" ? got?.type === "Public"
+      : got?.type === "RoleProtected" && sameSet(got.allowed_roles, want);
+    if (!ok) wrong.push(`${m}: ${JSON.stringify(got ?? null)} (expected ${JSON.stringify(want ?? "absent")})`);
+  }
+  if (wrong.length === 0) c.pass("method auth matches the blueprint (mint = operator only; admin = owner)");
+  else c.fail(`method auth differs: ${wrong.join("; ")}`);
+
+  if (bp.royalty_config?.is_enabled === false && bp.royalty_config_is_locked === true) c.pass("royalties off and locked");
+  else c.fail(`royalties: ${JSON.stringify(bp.royalty_config)} locked ${JSON.stringify(bp.royalty_config_is_locked)}`);
+
   return c.done();
 }
 
@@ -257,7 +323,9 @@ export function checkOperatorBadge(item: any, ownerBadge: string): Check {
 
 /**
  * The gate's owner badge is the collection's owner: the collection's
- * minter_updater rule is exactly that badge. On mainnet a different badge here
+ * minter_updater rule is exactly that badge. This is the state before step 6;
+ * after step 6 re-points the updaters to owner OR backup, this check refuses
+ * and must be revisited before re-running the tooling (e.g. for a new gate). On mainnet a different badge here
  * would put a permanently locked recaller (the operator badge) and the gate's
  * owner rule on the wrong key.
  */
@@ -271,12 +339,19 @@ export function checkCollectionOwnerBadge(collectionItem: any, ownerBadge: strin
   return c.done();
 }
 
-/** Owner and backup badges: small, known supply (1 or 2). */
+/**
+ * Owner and backup badges: supply 1 or 2, and no more can ever be minted
+ * (minter and minter_updater deny-all; true of the live owner badge, Gateway
+ * read 2026-11-29, and of the backup badge --badges creates).
+ */
 export function checkOwnerSideBadge(item: any, label: string): Check {
   const c = checker();
-  const s = item?.details?.total_supply;
+  const d = item?.details;
+  const s = d?.total_supply;
   if (s === "1" || s === "2") c.pass(`${label}: supply ${s}`);
   else c.fail(`${label}: supply ${JSON.stringify(s)} (expected 1 or 2)`);
+  if (isDenyAll(roleRule(d, "Main", "minter")) && isDenyAll(roleRule(d, "Main", "minter_updater"))) c.pass(`${label}: supply cannot grow (minting locked off)`);
+  else c.fail(`${label}: minter / minter_updater are not both deny-all, so more could be minted`);
   return c.done();
 }
 

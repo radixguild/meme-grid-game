@@ -12,8 +12,8 @@ import { createHash } from "crypto";
 import { RadixEngineToolkit, NetworkId } from "@radixdlt/radix-engine-toolkit";
 import {
   readGateInputs, loadGateArtifacts, buildInstantiateManifest, buildOperatorBadgeManifest,
-  buildBackupBadgeManifest, checkGateReadBack, checkOperatorBadge, checkPackageCode,
-  checkOwnerSideBadge, checkCollectionOwnerBadge, isExactlyAnyOfTwo, isExactlyRequire, LIVE_COLLECTION, MAX_DAILY_CAP,
+  buildBackupBadgeManifest, checkGateReadBack, checkOperatorBadge, checkPackage,
+  checkOwnerSideBadge, checkCollectionOwnerBadge, isExactlyAnyOfTwo, EXPECTED_METHOD_AUTH, EXPECTED_ROLES, isExactlyRequire, LIVE_COLLECTION, MAX_DAILY_CAP,
 } from "../mint-gate-deploy";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
@@ -224,15 +224,86 @@ describe("badge and package checks", () => {
     assert.equal(checkOperatorBadge(recallUpdatable, OWNER).ok, false);
   });
 
-  it("owner-side badges need supply 1 or 2", () => {
-    assert.equal(checkOwnerSideBadge({ details: { total_supply: "1" } }, "x").ok, true);
-    assert.equal(checkOwnerSideBadge({ details: { total_supply: "1000" } }, "x").ok, false);
+  it("owner-side badges need supply 1 or 2 and minting locked off (as the live owner badge reads)", () => {
+    const locked = [entry("minter", { type: "DenyAll" }), entry("minter_updater", { type: "DenyAll" })];
+    const ob = (total_supply: string, entries = locked) => ({ details: { total_supply, role_assignments: { entries } } });
+    assert.equal(checkOwnerSideBadge(ob("1"), "x").ok, true);
+    assert.equal(checkOwnerSideBadge(ob("1000"), "x").ok, false);
+    assert.equal(checkOwnerSideBadge(ob("1", [entry("minter", requireRule(XRD)), entry("minter_updater", { type: "DenyAll" })]), "x").ok, false);
+    assert.equal(checkOwnerSideBadge(ob("1", [entry("minter", { type: "DenyAll" }), entry("minter_updater", requireRule(XRD))]), "x").ok, false);
+  });
+});
+
+describe("checkPackage (code and definition)", () => {
+  const HASH = "ab".repeat(32);
+  const roleProtected = (...allowed_roles: string[]) => ({ type: "RoleProtected", allowed_roles });
+  // Shape of a Gateway package item, from the live meme-nfts package (2026-11-29).
+  const good = () => ({
+    details: {
+      type: "Package",
+      codes: { total_count: 1, items: [{ vm_type: "ScryptoV1", code_hash_hex: HASH }] },
+      blueprints: {
+        total_count: 1,
+        items: [{
+          name: "MemeGridMintGate",
+          version: "1.0.0",
+          auth_template: {
+            method_roles: {
+              roles: { operator: { updater_roles: ["_owner_"] }, pauser: { updater_roles: ["_owner_"] } },
+              role_specification: "Normal",
+              method_accessibility_map: {
+                mint: roleProtected("operator"),
+                pause: roleProtected("pauser", "_owner_"),
+                unpause: roleProtected("_owner_"),
+                set_daily_cap: roleProtected("_owner_"),
+                set_entry: roleProtected("_owner_"),
+                remove_entry: roleProtected("_owner_"),
+                status: { type: "Public" },
+                get_entry: { type: "Public" },
+              },
+            },
+            method_auth_type: "StaticRoleDefinition",
+            function_auth_type: "AllowAll",
+            function_access_rules: null,
+          },
+          auth_template_is_locked: true,
+          royalty_config: { is_enabled: false },
+          royalty_config_is_locked: true,
+        }],
+      },
+    },
   });
 
-  it("package code must hash to the CI wasm", () => {
-    const pkg = { details: { codes: { items: [{ code_hash_hex: "ab".repeat(32) }] } } };
-    assert.equal(checkPackageCode(pkg, "ab".repeat(32)).ok, true);
-    assert.equal(checkPackageCode(pkg, "cd".repeat(32)).ok, false);
+  it("passes the CI wasm with the blueprint's own definition", () => {
+    const r = checkPackage(good(), HASH);
+    assert.equal(r.ok, true, r.lines.join("\n"));
+  });
+
+  it("fails other code, and the CI wasm with a doctored definition", () => {
+    const bp = (g: any) => g.details.blueprints.items[0];
+    const map = (g: any) => bp(g).auth_template.method_roles.method_accessibility_map;
+    const cases: Array<[string, (g: any) => void, string?]> = [
+      ["other code", () => {}, "cd".repeat(32)],
+      ["mint public", (g) => { map(g).mint = { type: "Public" }; }],
+      ["set_daily_cap public", (g) => { map(g).set_daily_cap = { type: "Public" }; }],
+      ["mint also owner", (g) => { map(g).mint = roleProtected("operator", "_owner_"); }],
+      ["unpause to pauser", (g) => { map(g).unpause = roleProtected("pauser", "_owner_"); }],
+      ["extra method", (g) => { map(g).drain = { type: "Public" }; }],
+      ["missing method", (g) => { delete map(g).status; }],
+      ["extra role", (g) => { bp(g).auth_template.method_roles.roles.admin = { updater_roles: ["_owner_"] }; }],
+      ["role self-updatable", (g) => { bp(g).auth_template.method_roles.roles.operator.updater_roles = ["operator"]; }],
+      ["template unlocked", (g) => { bp(g).auth_template_is_locked = false; }],
+      ["dynamic auth", (g) => { bp(g).auth_template.method_auth_type = "AllowAll"; }],
+      ["royalties on", (g) => { bp(g).royalty_config = { is_enabled: true }; }],
+      ["royalties unlocked", (g) => { bp(g).royalty_config_is_locked = false; }],
+      ["two blueprints", (g) => { g.details.blueprints.items.push({ name: "Other" }); g.details.blueprints.total_count = 2; }],
+      ["other blueprint", (g) => { bp(g).name = "LookAlike"; }],
+    ];
+    for (const [label, mutate, hash] of cases) {
+      const g = good();
+      mutate(g);
+      assert.equal(checkPackage(g, hash ?? HASH).ok, false, label);
+    }
   });
 });
 
@@ -252,5 +323,20 @@ describe("checkCollectionOwnerBadge", () => {
     assert.equal(checkCollectionOwnerBadge(collection, OWNER).ok, true);
     assert.equal(checkCollectionOwnerBadge(collection, XRD).ok, false);
     assert.equal(checkCollectionOwnerBadge({ details: {} }, OWNER).ok, false);
+  });
+});
+
+describe("EXPECTED_METHOD_AUTH", () => {
+  it("matches enable_method_auth! in the blueprint source", () => {
+    const src = fs.readFileSync(path.join(__dirname, "../../../../scrypto/meme-mint-gate/src/lib.rs"), "utf8");
+    const block = src.slice(src.indexOf("enable_method_auth!"), src.indexOf("struct MemeGridMintGate"));
+    const methods = block.slice(block.indexOf("methods {"));
+    const parsed: Record<string, "Public" | string[]> = {};
+    for (const m of methods.matchAll(/(\w+)\s*=>\s*(PUBLIC|restrict_to:\s*\[([^\]]*)\])\s*;/g)) {
+      parsed[m[1]] = m[2] === "PUBLIC" ? "Public" : m[3].split(",").map((r) => r.trim()).filter(Boolean).map((r) => (r === "OWNER" ? "_owner_" : r));
+    }
+    assert.deepEqual(parsed, EXPECTED_METHOD_AUTH);
+    const roles = [...block.slice(block.indexOf("roles {"), block.indexOf("methods {")).matchAll(/(\w+)\s*=>\s*updatable_by:\s*\[OWNER\]/g)].map((m) => m[1]);
+    assert.deepEqual(roles.sort(), [...EXPECTED_ROLES].sort());
   });
 });

@@ -27,16 +27,17 @@
  *       Proves custody, repeats the dry run, publishes (server key), previews
  *       and submits the instantiate, then runs the strict read-back. Writes
  *       deploy-state.json "mintGate". With --package it skips the publish and
- *       resumes from that package, after checking its code is the CI wasm
+ *       resumes from that package, after checking its code and definition
  *       (for a publish that committed and an instantiate that did not).
  *
- *   --verify <component> --package <package> [--artifacts <dir>]
+ *   --verify <component> --package <package> --artifacts <dir>
  *       Read-only, needs no key. Run it on the OWNER's own machine against
  *       the address about to be wired at step 4: the box that deployed the
  *       gate is the one whose key the gate exists to distrust. Checks the
  *       component's package and blueprint, the exact owner/operator/pauser
- *       rules, the collection, paused and the cap, and with --artifacts that
- *       the package's code is the CI wasm.
+ *       rules, the collection, paused and the cap, and that the package's
+ *       code is the CI wasm and its definition (method auth, roles,
+ *       royalties) is the blueprint's.
  *
  * Env: GATE_COLLECTION, GATE_OWNER_BADGE, GATE_BACKUP_BADGE,
  * GATE_OPERATOR_BADGE, GATE_DAILY_CAP (0..1000, at least the server's
@@ -65,7 +66,7 @@ import {
 } from "./signer";
 import {
   readGateInputs, loadGateArtifacts, buildPublishManifest, buildInstantiateManifest,
-  checkGateReadBack, checkPackageCode, checkOperatorBadge, checkOwnerSideBadge, Check,
+  checkGateReadBack, checkPackage, checkOperatorBadge, checkOwnerSideBadge, Check,
   checkCollectionOwnerBadge, LIVE_COLLECTION,
   GateInputs, GateArtifacts, buildOperatorBadgeManifest, buildBackupBadgeManifest,
 } from "./mint-gate-deploy";
@@ -210,8 +211,8 @@ async function verify(component: string): Promise<void> {
   const found = await details([component, pkg]);
   let ok = report(`gate ${component}`, checkGateReadBack(found.get(component), inputs, pkg));
   const dir = argValue("--artifacts");
-  if (dir) ok = report(`package ${pkg}`, checkPackageCode(found.get(pkg), blobHash(loadArtifactsChecked(dir).wasm))) && ok;
-  else console.log("  ! no --artifacts: the package's code was not compared with the CI build");
+  if (!dir) throw new Error("--verify needs --artifacts <dir>: without the CI build the package cannot be checked");
+  ok = report(`package ${pkg}`, checkPackage(found.get(pkg), blobHash(loadArtifactsChecked(dir).wasm))) && ok;
   if (!ok) {
     console.error("\n  ✖ Verify failed. Do NOT wire this gate (step 4).\n");
     process.exit(1);
@@ -257,7 +258,7 @@ async function main() {
   let publishHash: string | null = null;
   if (resumePackage) {
     const f = await details([resumePackage]);
-    if (!report(`resuming with package ${resumePackage}`, checkPackageCode(f.get(resumePackage), wasmBlobHash))) process.exit(1);
+    if (!report(`resuming with package ${resumePackage}`, checkPackage(f.get(resumePackage), wasmBlobHash))) process.exit(1);
     packageAddress = resumePackage;
   } else {
     publishHash = await signAndSubmitWithBlobs(publish, [art.wasm], "deploy");
@@ -287,7 +288,7 @@ async function main() {
   const found = await details([component, packageAddress]);
   const ok = [
     report("read-back", checkGateReadBack(found.get(component), inputs, packageAddress)),
-    report("package code", checkPackageCode(found.get(packageAddress), wasmBlobHash)),
+    report("package code", checkPackage(found.get(packageAddress), wasmBlobHash)),
   ].every(Boolean);
 
   saveDeployState({
