@@ -26,8 +26,9 @@ export type TreasuryRefusal =
 
 /**
  * Resource addresses of every custody badge this server knows about:
- * `NFT_MINTER_BADGE`, plus any value in deploy-state.json stored under a key
- * containing "badge" (owner, admin and minter badges written by the deploy
+ * `NFT_MINTER_BADGE`, `NFT_MINT_OPERATOR_BADGE` (the mint gate's operator
+ * badge), plus any value in deploy-state.json stored under a key containing
+ * "badge" (owner, admin and minter badges written by the deploy
  * scripts, including the retired v1 vaults' tombstones). Read per call.
  *
  * Throws when deploy-state.json cannot be read: the badges it records are then
@@ -37,6 +38,8 @@ export function knownCustodyBadges(readDeployState: () => unknown = readDeploySt
   const badges = new Set<string>();
   const minter = (process.env.NFT_MINTER_BADGE || "").trim();
   if (minter) badges.add(minter);
+  const operator = (process.env.NFT_MINT_OPERATOR_BADGE || "").trim();
+  if (operator) badges.add(operator);
 
   const walk = (node: unknown, key: string) => {
     if (typeof node === "string") {

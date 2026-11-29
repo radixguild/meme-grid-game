@@ -17,6 +17,45 @@ const ICON_BASE_URL = process.env.NFT_ICON_BASE_URL || "https://memegrid.radixgu
 
 const MAX_ATTEMPTS = 3;
 
+// ── Mint path: straight off the resource (today) or through the mint gate ──
+//
+// NFT_MINT_VIA_GATE switches the worker from minting straight off the resource
+// with the raw minter badge (buildMintManifest) to calling the mint-gate
+// component with the operator badge (buildGateMintManifest). The gate is
+// scrypto/meme-mint-gate; the design note is docs/MINT-GATE.md.
+//
+// Turn it on only after the collection's minter rule names the gate
+// (docs/MINT-GATE.md, rollout steps). Before that the gate cannot mint, and
+// after it the raw badge cannot, so the flag has to match the on-chain rule.
+//
+// Values: "1" or "true" turns it on; unset or anything else leaves it off.
+// When it is on but NFT_MINT_GATE_COMPONENT or NFT_MINT_OPERATOR_BADGE is
+// missing or malformed, the worker mints nothing (fails closed) rather than
+// falling back to the raw badge. Read per call, like NFT_MINT_DAILY_CAP.
+
+export type MintPath =
+  | { mode: "resource" }
+  | { mode: "gate"; gate: string; operatorBadge: string }
+  | { mode: "misconfigured"; reason: string };
+
+export function getMintPath(): MintPath {
+  const flag = (process.env.NFT_MINT_VIA_GATE ?? "").trim().toLowerCase();
+  if (flag !== "1" && flag !== "true") return { mode: "resource" };
+
+  const gate = (process.env.NFT_MINT_GATE_COMPONENT ?? "").trim();
+  const operatorBadge = (process.env.NFT_MINT_OPERATOR_BADGE ?? "").trim();
+  if (!/^component_[a-z0-9_]+$/.test(gate)) {
+    return { mode: "misconfigured", reason: "NFT_MINT_VIA_GATE is on but NFT_MINT_GATE_COMPONENT is missing or not a component address" };
+  }
+  if (!/^resource_[a-z0-9_]+$/.test(operatorBadge)) {
+    return { mode: "misconfigured", reason: "NFT_MINT_VIA_GATE is on but NFT_MINT_OPERATOR_BADGE is missing or not a resource address" };
+  }
+  return { mode: "gate", gate, operatorBadge };
+}
+
+/** Keys the gate accepts (scrypto/meme-mint-gate validate_key): 1-40 of a-z, 0-9, _. */
+const GATE_KEY_RULE = /^[a-z0-9_]{1,40}$/;
+
 /**
  * Escape a value for interpolation into a manifest string literal. Catalog
  * text is trusted today, but an unescaped quote would silently reshape the
@@ -130,6 +169,46 @@ CALL_METHOD
 `.trim();
 }
 
+/**
+ * Build the manifest that mints through the mint gate.
+ *
+ * The gate takes only the recipient, the achievement key and the unlock id.
+ * It builds the local id itself as "<key>_<unlock_id>" (equal to
+ * buildNftLocalId for every key the gate accepts) and takes the NFT's name,
+ * description, rarity and icon from its own on-chain allowlist entry, so the
+ * server's catalog text is not sent. The gate deposits the NFT into the
+ * player's account.
+ *
+ * Throws on an input the gate would refuse, so a bad row fails before it
+ * costs a transaction fee.
+ */
+export function buildGateMintManifest(
+  gate: string,
+  operatorBadge: string,
+  playerAddress: string,
+  nftKey: string,
+  unlockId: number,
+): string {
+  if (!isOnChainAddress(playerAddress)) throw new Error("gate mint: recipient is not an on-chain account address");
+  if (!GATE_KEY_RULE.test(nftKey)) throw new Error(`gate mint: key "${nftKey.slice(0, 64)}" is not one the gate accepts`);
+  if (!Number.isSafeInteger(unlockId) || unlockId < 0) throw new Error("gate mint: unlock id must be a non-negative safe integer");
+
+  return `
+CALL_METHOD
+  Address("${ACCOUNT}")
+  "create_proof_of_amount"
+  Address("${operatorBadge}")
+  Decimal("1");
+
+CALL_METHOD
+  Address("${gate}")
+  "mint"
+  Address("${playerAddress}")
+  "${nftKey}"
+  ${unlockId}u64;
+`.trim();
+}
+
 /** Last UTC day the "cap reached" line was logged, so the 30s worker logs it once a day. */
 let capLoggedForDay: string | null = null;
 
@@ -192,8 +271,19 @@ export function claimNextMint(now: Date = new Date()): any | null {
  * Returns true if a mint was processed, false if the queue is empty or
  * today's mint cap is used up.
  */
+/** Last misconfiguration reason logged, so the 30s worker logs each one once. */
+let mintPathLoggedReason: string | null = null;
+
 export async function processOneMint(): Promise<boolean> {
-  if (!NFT_RESOURCE || !NFT_MINTER_BADGE) {
+  const path = getMintPath();
+  if (path.mode === "misconfigured") {
+    if (mintPathLoggedReason !== path.reason) {
+      mintPathLoggedReason = path.reason;
+      console.error(`[nft-minter] not minting: ${path.reason}. Queued mints are kept.`);
+    }
+    return false;
+  }
+  if (path.mode === "resource" && (!NFT_RESOURCE || !NFT_MINTER_BADGE)) {
     return false; // NFT system not configured
   }
 
@@ -219,14 +309,16 @@ export async function processOneMint(): Promise<boolean> {
     // rather than minting a second NFT.
     const nftId = buildNftLocalId(item.nft_key, item.nft_unlock_id);
 
-    const manifest = buildMintManifest(
-      item.radix_address,
-      nftId,
-      item.nft_key,
-      item.nft_name,
-      description,
-      item.rarity,
-    );
+    const manifest = path.mode === "gate"
+      ? buildGateMintManifest(path.gate, path.operatorBadge, item.radix_address, item.nft_key, item.nft_unlock_id)
+      : buildMintManifest(
+          item.radix_address,
+          nftId,
+          item.nft_key,
+          item.nft_name,
+          description,
+          item.rarity,
+        );
 
     const intentHash = await signAndSubmit(manifest);
     const result = await waitForCommit(intentHash);

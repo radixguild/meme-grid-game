@@ -1,0 +1,128 @@
+# Mint gate — design note
+
+**Status (2026-11-29): not deployed.** This note, the blueprint (`scrypto/meme-mint-gate`), its
+ledger tests and a flag-gated server path exist in the repository. Nothing here is on mainnet,
+and the server's flag is off by default. The risk it addresses is still open:
+[`SECURITY.md`](../SECURITY.md), "Open risks", "The server's hot key holds the NFT minter badge".
+
+## The problem, in one paragraph
+
+The live achievement collection
+(`resource_rdx1n2mt0t39c2ky2r99t39e78f9zmn8kxyngewutzrfmlku0sl0qv6gsf`) lets the minter badge
+**or** the owner badge mint, with no on-chain checks (Gateway read, 2026-11-29). The server's
+online account holds the minter badge and mints straight off the resource
+(`server/src/services/nft-minter.ts`, `buildMintManifest`). The server's daily cap
+(`NFT_MINT_DAILY_CAP`) and its other checks bind only the server's own code. Whoever holds that
+key can mint any number of NFTs with any data, and can move the badge itself, which cannot be
+recalled.
+
+## The fix
+
+A component, the **mint gate**, becomes the collection's only minter: the owner badge re-points
+the collection's `minter` rule to `require(global_caller(<gate component>))`. The gate holds no
+badge. The resource accepts a mint only when the gate's own code calls it, so every mint passes
+the gate's checks. The raw minter badge then mints nothing.
+
+The server keeps a key and a badge, but a weaker one: an **operator badge** that can only call
+`mint`, inside limits the gate enforces.
+
+## What `mint` enforces, for every caller
+
+| Check | Where | Notes |
+|---|---|---|
+| Not paused | `mint` | Pause is set by the `pauser` role or the owner, lifted only by the owner. The gate starts paused. |
+| Per-UTC-day cap | `mint` | `daily_cap` mints per UTC day (validator clock, to the second). Owner sets it, 0 to `MAX_DAILY_CAP` (1,000). Refused mints do not count. |
+| Allowlisted key | `mint` | The key must be on the owner's allowlist. The NFT's name, description, rarity and icon come from the allowlist entry, not from the caller. |
+| Unique local id | `mint` | The gate builds the id as `<key>_<unlock_id>`, the same string `buildNftLocalId` gives for every catalog key, and refuses an id that exists. A retried mint cannot mint twice. |
+| Recipient is an account | `mint` | Deposited with `try_deposit_or_abort`. |
+
+What the caller still chooses: the recipient account, which allowlisted key, and the unlock id.
+A thief with the operator badge can therefore mint at most `daily_cap` real catalog NFTs per day
+to accounts of their choice, until the pause or an operator rotation.
+
+## Roles
+
+| Role | Rule at instantiation | Can | Changed by |
+|---|---|---|---|
+| Owner | owner badge **or** backup badge, `OwnerRole::Updatable` | unpause, set cap, edit allowlist, pause, re-point every role and the owner rule itself | the owner rule |
+| `pauser` | same as the owner rule | pause only | owner |
+| `operator` | operator badge | `mint` only | owner |
+| Public | — | `status`, `get_entry` | — |
+
+`pauser` exists so the owner can later give a separate guardian badge the power to pause and
+nothing else.
+
+The owner rule is `Updatable`, not `Fixed`. `Fixed` shows on-chain as `updater: "None"`, and is
+what stranded the v1 vault's owner rule ([`docs/VAULT-V1-LOST.md`](./VAULT-V1-LOST.md), "The lesson
+worth keeping").
+
+**Proposed badge assignment (owner's choice, not decided here):** owner badge = the collection's
+existing owner badge (`resource_rdx1thsd3yggc8upqh3eent2l8tlre6jescjflqxln87rl2uu079vejyew`);
+backup badge = a new badge the owner creates and keeps under separate key material; operator
+badge = a new badge for the server's account. `instantiate` refuses overlapping badges.
+
+## Failure modes and recovery
+
+| What happens | Effect | Recovery | Covered by a test |
+|---|---|---|---|
+| Server key / operator badge stolen | Thief mints ≤ `daily_cap` allowlisted NFTs per UTC day. No admin power. | Owner or `pauser` pauses; owner re-points `operator` to a new badge (old one is then inert); owner unpauses. | `stolen_operator_badge_is_capped_per_utc_day`, `…_is_stopped_by_a_cold_pause`, `…_has_no_admin_powers`, `rotating_the_operator_role_revokes_a_stolen_badge` |
+| Thief exhausts the cap every day | Legitimate mints are refused (denial of service); no extra NFTs beyond the cap. | Same as above. Queued mints stay in the server's queue. | cap test |
+| Owner badge lost | Gate keeps working; backup badge alone acts as owner. | Backup re-points the owner rule to backup **or** a replacement badge. | `backup_badge_alone_can_act_as_owner_and_replace_a_lost_owner_badge` |
+| Owner badge stolen | Thief can do anything the owner can on the gate, and on the collection (its updater rules are owner-badge only until step 6). | On the gate: backup badge re-points the owner rule, racing the thief. On the collection: none until step 6 makes its updaters owner **or** backup. | gate side only |
+| Backup badge lost | No immediate effect. | Owner re-points the owner rule to owner **or** a new backup. | `owner_rule_is_updatable_not_fixed` |
+| Both owner and backup lost | Gate: owner powers gone; minting continues within the last cap until the operator is gone. | None on the gate. The collection's owner badge (if that is not also lost) can re-point the collection's minter away from the gate. | — |
+| Gate bug or wrong allowlist | Mints refused or wrong data. | Owner fixes the allowlist, or re-points the collection's `minter` rule to a new gate (or back to a badge). NFTs already minted cannot be changed (data updates denied). | allowlist tests |
+| Raw minter badge after the re-point | Cannot mint. It holds no other role on the collection, and cannot re-point `minter` (`minter_updater` = owner badge). | — | `after_repoint_gate_mints_catalog_data_and_raw_badge_cannot`, `only_the_owner_badge_can_repoint_the_collection_minter` |
+| Server flag on before the re-point | Every gate mint fails Unauthorized; the queue keeps rows (each failure uses an attempt). | Turn the flag off, or finish the re-point. | `before_repoint_gate_cannot_mint_and_raw_badge_can` |
+| Re-point done, flag still off | Every raw-badge mint fails Unauthorized. | Turn the flag on. | same |
+| Midnight skew between server and validator clocks | The server's UTC day and the gate's can differ by seconds; a mint near midnight can be refused for the cap. | Set the gate cap ≥ the server's `NFT_MINT_DAILY_CAP`, so the gate binds only on a key thief. | day-boundary assertions in the cap test |
+
+The account that holds the operator badge still pays fees and holds XRD; a stolen key can still
+move those. The gate bounds minting only.
+
+## Rollout (steps 3–6 of the plan; each is an owner action)
+
+Agents prepare manifests and run `/transaction/preview`; the owner signs. Wallet-signed manifests
+carry no `lock_fee` (the wallet adds it).
+
+3. **Deploy the gate.** Publish the `meme_mint_gate` package from a CI artifact
+   (`scrypto-build.yml` publishes `meme_mint_gate.wasm`/`.rpd` with `SHA256SUMS`), then call
+   `MemeGridMintGate::instantiate(collection, owner_badge, backup_badge, operator_badge,
+   daily_cap)`. It starts paused with an empty allowlist. Read the component back from the
+   Gateway: the owner role's `updater` should read `Owner`; `None` would mean a fixed rule.
+4. **Load the allowlist and switch the server.** Owner calls `set_entry` once per catalog key
+   (`server/src/game/nfts.ts`). Then, in ONE owner transaction: a proof of the collection owner
+   badge, `SET_ROLE` on the collection (`Main`, `minter`,
+   `require(global_caller(<gate>))`), and the gate's `unpause`. Then set the server's
+   `NFT_MINT_VIA_GATE=1`, `NFT_MINT_GATE_COMPONENT`, `NFT_MINT_OPERATOR_BADGE`, deploy and
+   restart. Between the transaction and the restart, mints fail and stay queued.
+5. **Retire the raw minter badge.** After step 4 it already mints nothing. The owner decides
+   whether to move it to cold storage or leave it. It is withdrawable and cannot be recalled
+   (Gateway read, 2026-11-29); whether it can be burned was not read.
+6. **Collection updaters.** Owner re-points the collection's `minter_updater`,
+   `burner_updater` and `non_fungible_data_updater_updater` to owner badge **or** backup badge
+   (later a DAO badge), so losing the one collection owner badge no longer freezes them.
+
+## Server change (behind a flag)
+
+`server/src/services/nft-minter.ts`:
+
+- `NFT_MINT_VIA_GATE` — `1` or `true` turns the gate path on; anything else leaves the existing
+  resource path.
+- `NFT_MINT_GATE_COMPONENT`, `NFT_MINT_OPERATOR_BADGE` — required when the flag is on. If either
+  is missing or malformed the worker mints nothing and logs why; it does not fall back to the raw
+  badge.
+- `buildGateMintManifest` proves the operator badge and calls `mint(recipient, key, unlock_id)`.
+  It throws on inputs the gate would refuse, before a fee is spent.
+- `NFT_MINT_OPERATOR_BADGE` is added to the treasury guard's custody-badge set, so the NFT
+  treasury route never treats the operator account as a treasury.
+
+Tests: `server/src/services/__tests__/mint-gate-path.test.ts`.
+
+## What the ledger tests do and do not show
+
+`scrypto/meme-mint-gate/tests/lib.rs` runs in CI (`ci.yml`, Scrypto job) against a **stand-in**
+collection built to match the 2026-11-29 Gateway read of the live one (string ids, the
+`MemeGridNft` shape, `minter` = minter badge or owner badge, `minter_updater` = owner badge). It
+is not the live resource. The live re-point still needs a `/transaction/preview` against mainnet
+before the owner signs.
