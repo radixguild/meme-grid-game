@@ -20,7 +20,7 @@ The record of the 2026-11-26 deploy, and of the earlier ones (2026-11-13 and 202
 2026-11-29). The range includes #43, which made the app's `Content-Security-Policy` header
 enforcing instead of report-only. The build deployed on 2026-11-26 is from before #43 and sends
 `Content-Security-Policy-Report-Only` (`next.config.ts` at `22dd1dc`); the last read of that
-header on the live site is the one `STATE.md` records (2026-11-06). So the next deploy is the
+header on the live site on record is `STATE.md`'s (2026-11-06). So the next deploy is the
 first with the enforcing CSP: check the header in section 6, and sign in with a wallet in a
 browser before you call the deploy done. The range also changes dependencies in both folders
 (for example `next` in the root, `dotenv` 18 in `server/`), so take the `node_modules` copies in
