@@ -13,7 +13,7 @@ import { RadixEngineToolkit, NetworkId } from "@radixdlt/radix-engine-toolkit";
 import {
   readGateInputs, loadGateArtifacts, buildInstantiateManifest, buildOperatorBadgeManifest,
   buildBackupBadgeManifest, checkGateReadBack, checkOperatorBadge, checkPackageCode,
-  checkOwnerSideBadge, isExactlyAnyOfTwo, isExactlyRequire, LIVE_COLLECTION, MAX_DAILY_CAP,
+  checkOwnerSideBadge, checkCollectionOwnerBadge, isExactlyAnyOfTwo, isExactlyRequire, LIVE_COLLECTION, MAX_DAILY_CAP,
 } from "../mint-gate-deploy";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
@@ -242,5 +242,15 @@ describe("MAX_DAILY_CAP", () => {
     const m = src.match(/pub const MAX_DAILY_CAP: u32 = ([\d_]+);/);
     assert.ok(m, "MAX_DAILY_CAP not found in the blueprint");
     assert.equal(Number(m![1].replace(/_/g, "")), MAX_DAILY_CAP);
+  });
+});
+
+describe("checkCollectionOwnerBadge", () => {
+  // Shape of the live collection's minter_updater entry (Gateway read, 2026-11-29).
+  const collection = { details: { role_assignments: { entries: [entry("minter_updater", requireRule(OWNER))] } } };
+  it("accepts the collection's minter_updater badge and refuses any other", () => {
+    assert.equal(checkCollectionOwnerBadge(collection, OWNER).ok, true);
+    assert.equal(checkCollectionOwnerBadge(collection, XRD).ok, false);
+    assert.equal(checkCollectionOwnerBadge({ details: {} }, OWNER).ok, false);
   });
 });

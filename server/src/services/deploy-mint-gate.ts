@@ -7,7 +7,8 @@
  *
  *   --badges
  *       On the server box. Proves BOT_PRIVATE_KEY controls the configured
- *       account (assertSignerCustody), then prints and previews the two
+ *       account (assertSignerCustody) and that GATE_OWNER_BADGE exists and (on
+ *       mainnet) is the collection's minter_updater badge, then prints and previews the two
  *       badge-creation manifests for the owner's wallet: the operator badge
  *       (to that proven account) and the backup owner badge (to
  *       GATE_BACKUP_ACCOUNT). Needs GATE_OWNER_BADGE, GATE_BACKUP_ACCOUNT.
@@ -22,10 +23,12 @@
  *       (the operator badge must be the hardened recipe), previews the
  *       publish, and prints the instantiate manifest. Signs nothing.
  *
- *   --artifacts <dir> --apply
+ *   --artifacts <dir> --apply [--package <package>]
  *       Proves custody, repeats the dry run, publishes (server key), previews
  *       and submits the instantiate, then runs the strict read-back. Writes
- *       deploy-state.json "mintGate".
+ *       deploy-state.json "mintGate". With --package it skips the publish and
+ *       resumes from that package, after checking its code is the CI wasm
+ *       (for a publish that committed and an instantiate that did not).
  *
  *   --verify <component> --package <package> [--artifacts <dir>]
  *       Read-only, needs no key. Run it on the OWNER's own machine against
@@ -63,6 +66,7 @@ import {
 import {
   readGateInputs, loadGateArtifacts, buildPublishManifest, buildInstantiateManifest,
   checkGateReadBack, checkPackageCode, checkOperatorBadge, checkOwnerSideBadge, Check,
+  checkCollectionOwnerBadge, LIVE_COLLECTION,
   GateInputs, GateArtifacts, buildOperatorBadgeManifest, buildBackupBadgeManifest,
 } from "./mint-gate-deploy";
 
@@ -144,6 +148,7 @@ async function checkBadges(i: GateInputs): Promise<void> {
     report("owner badge", checkOwnerSideBadge(found.get(i.ownerBadge), "owner badge")),
     report("backup badge", checkOwnerSideBadge(found.get(i.backupBadge), "backup badge")),
     report("operator badge", checkOperatorBadge(found.get(i.operatorBadge), i.ownerBadge)),
+    report("collection", checkCollectionOwnerBadge(found.get(i.collection), i.ownerBadge)),
   ].every(Boolean);
   if (!ok) throw new Error("badge checks failed (see above)");
 }
@@ -168,6 +173,22 @@ async function badges(): Promise<void> {
   await requireCustody();
   const ownerBadge = (process.env.GATE_OWNER_BADGE ?? "").trim();
   const backupAccount = (process.env.GATE_BACKUP_ACCOUNT ?? "").trim();
+
+  // The operator badge's recaller is locked to GATE_OWNER_BADGE for good, so
+  // check it before printing anything to sign: it must exist and, on mainnet,
+  // be the collection's owner (its minter_updater badge).
+  const collection = IS_MAINNET ? LIVE_COLLECTION : (process.env.GATE_COLLECTION ?? "").trim();
+  const found = await details([ownerBadge, ...(collection ? [collection] : [])].filter(Boolean));
+  if (!found.has(ownerBadge)) throw new Error(`GATE_OWNER_BADGE ${ownerBadge || "(unset)"} not found on the Gateway`);
+  if (collection) {
+    if (!report("owner badge", checkCollectionOwnerBadge(found.get(collection), ownerBadge))) {
+      throw new Error("GATE_OWNER_BADGE is not the collection's owner badge; refusing to print a manifest that locks it in as recaller");
+    }
+  } else {
+    console.log("  ! GATE_COLLECTION unset (off mainnet): the owner badge was not checked against a collection");
+  }
+  // A backup account need not exist on the ledger yet (an unused account is
+  // virtual until first use), so only its network and format are checked.
   const manifests: Array<[string, string]> = [
     [`Operator badge → server account ${ACCOUNT} (custody proven above)`, buildOperatorBadgeManifest(ownerBadge, ACCOUNT, IS_MAINNET)],
     [`Backup owner badge → ${backupAccount}`, buildBackupBadgeManifest(backupAccount, IS_MAINNET)],
@@ -229,14 +250,26 @@ async function main() {
     return;
   }
 
-  const publishHash = await signAndSubmitWithBlobs(publish, [art.wasm], "deploy");
-  const published = await waitForCommit(publishHash);
-  if (!published.success) throw new Error(`publish failed: ${JSON.stringify(published.status).slice(0, 300)}`);
-  const pubEntities: string[] = (await getCommittedDetails(publishHash)).transaction?.affected_global_entities ?? [];
-  const packageAddress = pubEntities.find((e) => e.startsWith(IS_MAINNET ? "package_rdx1" : "package_tdx_2_1"));
-  if (!packageAddress) throw new Error(`no package address in ${publishHash}`);
-  console.log(`  ✓ package ${packageAddress}  ${DASHBOARD_URL}/transaction/${publishHash}`);
-  saveDeployState({ mintGate: { packageAddress, publishTx: publishHash, wasmSha256: art.wasmSha256, rpdSha256: art.rpdSha256 } });
+  // --package <addr>: resume after a publish that committed but an instantiate
+  // that did not. The package must already hold exactly the CI wasm.
+  const resumePackage = argValue("--package");
+  let packageAddress: string;
+  let publishHash: string | null = null;
+  if (resumePackage) {
+    const f = await details([resumePackage]);
+    if (!report(`resuming with package ${resumePackage}`, checkPackageCode(f.get(resumePackage), wasmBlobHash))) process.exit(1);
+    packageAddress = resumePackage;
+  } else {
+    publishHash = await signAndSubmitWithBlobs(publish, [art.wasm], "deploy");
+    const published = await waitForCommit(publishHash);
+    if (!published.success) throw new Error(`publish failed: ${JSON.stringify(published.status).slice(0, 300)}`);
+    const pubEntities: string[] = (await getCommittedDetails(publishHash)).transaction?.affected_global_entities ?? [];
+    const found = pubEntities.find((e) => e.startsWith(IS_MAINNET ? "package_rdx1" : "package_tdx_2_1"));
+    if (!found) throw new Error(`no package address in ${publishHash}`);
+    packageAddress = found;
+    console.log(`  ✓ package ${packageAddress}  ${DASHBOARD_URL}/transaction/${publishHash}`);
+    saveDeployState({ mintGate: { packageAddress, publishTx: publishHash, wasmSha256: art.wasmSha256, rpdSha256: art.rpdSha256 } });
+  }
 
   const instantiate = buildInstantiateManifest(packageAddress, inputs);
   const pre2 = await preview(instantiate);

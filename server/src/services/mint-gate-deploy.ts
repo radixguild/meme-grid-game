@@ -255,6 +255,22 @@ export function checkOperatorBadge(item: any, ownerBadge: string): Check {
   return c.done();
 }
 
+/**
+ * The gate's owner badge is the collection's owner: the collection's
+ * minter_updater rule is exactly that badge. On mainnet a different badge here
+ * would put a permanently locked recaller (the operator badge) and the gate's
+ * owner rule on the wrong key.
+ */
+export function checkCollectionOwnerBadge(collectionItem: any, ownerBadge: string): Check {
+  const c = checker();
+  if (isExactlyRequire(roleRule(collectionItem?.details, "Main", "minter_updater"), ownerBadge)) {
+    c.pass("owner badge is the collection's minter_updater badge");
+  } else {
+    c.fail("owner badge is NOT the collection's minter_updater badge");
+  }
+  return c.done();
+}
+
 /** Owner and backup badges: small, known supply (1 or 2). */
 export function checkOwnerSideBadge(item: any, label: string): Check {
   const c = checker();

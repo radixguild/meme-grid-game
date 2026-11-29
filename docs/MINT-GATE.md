@@ -123,8 +123,9 @@ updater rules, and the gate's own `lock_owner` (test:
 
    a. **Badges.** On the server box, `deploy-mint-gate.ts --badges` (with `GATE_OWNER_BADGE`,
       `GATE_BACKUP_ACCOUNT`) first proves that `BOT_PRIVATE_KEY` controls the configured account
-      (`assertSignerCustody`; it stops if not). It then prints and previews two wallet
-      manifests. The **operator badge** (supply 1) goes to that proven account. It cannot be
+      (`assertSignerCustody`; it stops if not), and that `GATE_OWNER_BADGE` exists and, on
+      mainnet, is the collection's `minter_updater` badge (it stops if not: that badge becomes the
+      operator badge's locked recaller). It then prints and previews two wallet manifests. The **operator badge** (supply 1) goes to that proven account. It cannot be
       withdrawn, the owner badge can recall it, and both of those rules are locked. The recaller
       is that one owner badge, so with the proposed assignment the operator badge, the gate and
       the collection all rest on it until step 6. A plain badge without these roles would let a
@@ -141,7 +142,7 @@ updater rules, and the gate's own `lock_owner` (test:
    c. **Dry run.** Set `GATE_COLLECTION`, `GATE_OWNER_BADGE`, `GATE_BACKUP_BADGE`,
       `GATE_OPERATOR_BADGE` and `GATE_DAILY_CAP`, then run `deploy-mint-gate.ts --artifacts
       <dir>`. It checks the inputs and that all four addresses exist. It checks the badges:
-      owner and backup supply 1 or 2, and the operator badge must match the recipe in (a), so a
+      the owner badge is the collection's `minter_updater` badge, owner and backup supply 1 or 2, and the operator badge must match the recipe in (a), so a
       plain movable badge is refused. It warns if `GATE_DAILY_CAP` is below the server's
       `NFT_MINT_DAILY_CAP`, previews the publish, and prints the instantiate manifest.
    d. **Apply** (you): the same command with `--apply`. It proves custody first. The server key
@@ -150,8 +151,10 @@ updater rules, and the gate's own `lock_owner` (test:
       its code hash is the CI wasm; the blueprint is `MemeGridMintGate`; the owner rule is
       **exactly** owner badge OR backup badge and can be updated; the operator rule is exactly
       the operator badge; the pauser rule is deny-all; and the collection, paused and cap are as
-      asked. Results are written to `deploy-state.json` `mintGate`. If you would rather sign the
-      instantiate in a wallet, use the printed manifest.
+      asked. Results are written to `deploy-state.json` `mintGate`. If the publish commits and the
+      instantiate does not, re-run with `--package <package>` to resume; it first checks that
+      the package's code is the CI wasm. If you sign the instantiate in a wallet instead, nothing
+      reads it back automatically: step 3e is then the only check.
    e. **Verify from your own machine.** The box that deployed the gate is the one whose key the
       gate is meant to distrust, so its read-back is not enough on its own. On your machine, with
       no key, run `deploy-mint-gate.ts --verify <component> --package <package> --artifacts
