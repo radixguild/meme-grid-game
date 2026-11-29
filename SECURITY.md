@@ -99,6 +99,29 @@ See [`docs/VAULT-V1-LOST.md`](docs/VAULT-V1-LOST.md).
 - **Reopens:** RET drops elliptic.
 - **Signed:** bigdev · Fri 27 Nov 2026
 
+## Open risks
+
+These are known risks the maintainer has not accepted. They are disclosed here and in
+[`STATE.md`](./STATE.md) so that nobody relies on them being fixed.
+
+### The server's hot key holds the NFT minter badge
+
+- **What it is:** the server signs NFT mints with a key it holds online, and the same account
+  holds the achievement collection's minter badge and pays the mint fees (`STATE.md`,
+  "Disclosures"; `PROVENANCE.md`; `server/src/services/signer.ts`, `withLockFee`).
+- **What a stolen key could do:** mint any number of NFTs with any data into the live
+  collection. The server mints directly off the resource, so the daily cap
+  (`NFT_MINT_DAILY_CAP`) and the server's checks apply only to the server's own mints, not to
+  the badge (`scrypto/meme-nfts/src/lib.rs`, the comment above `mint_roles`). It could also
+  spend whatever XRD the account holds.
+- **What limits it today** *(read from the Radix Gateway on 2026-11-29, resource
+  `resource_rdx1n2mt0t39c2ky2r99t39e78f9zmn8kxyngewutzrfmlku0sl0qv6gsf`)*: the collection's
+  mint rule is the minter badge or the owner badge, and only the owner badge can change it
+  (`minter_updater`). Burning and NFT data updates are denied, and only the owner badge can
+  change either. The owner badge is held cold, and one exists (supply 1), so it is also a
+  single point of failure for those changes.
+- **Status:** open as of 2026-11-29. No fix is in place.
+
 ## Scope reminder
 
 Radix mainnet was halted from 2026-08-31 and resumed 2026-09-11; chain-touching
