@@ -15,9 +15,10 @@ rest of the note below is the earlier header and was not re-read on 15 Nov 2026.
 26 Nov 2026 to record that day's deploy of `22dd1dc` and the owner's read-back after it (the
 values named in "Deployed build"); nothing else was re-read. Edited 29 Nov 2026 against this
 repository at `main` (`cbde224`) only: the Content-Security-Policy entry in "Switched off or not
-built" (`next.config.ts`, `src/__tests__/security-headers.test.ts`) and the PRs merged since the
-2026-11-26 deploy (`git log 22dd1dc..main`), listed after "Deployed build". Nothing on the live
-site or the host was re-read that day._
+built" (`next.config.ts`, `src/__tests__/security-headers.test.ts`,
+`server/src/middleware/security-headers.ts`, and `next.config.ts` at `22dd1dc`) and the PRs
+merged since the 2026-11-26 deploy (`git log 22dd1dc..main`), listed after "Deployed build".
+Nothing on the live site or the host was re-read that day._
 
 _Earlier header (2026-11-07, AEDT). Re-read on 2026-11-06: the deployed commit, the live site's public health endpoint,
 `GET /api/token/info`, `GET /api/vault/nfts`, the response headers and `/gift`; and, on the
@@ -44,13 +45,13 @@ yet deployed (marked "not yet deployed" below)._
   time of that deploy nothing on `main` was waiting to be deployed. The previous deploy was
   `d1aae0d` (PR #13) on 2026-11-13 at about 06:18 UTC.
 - **Merged to `main` since the 2026-11-26 deploy, not yet deployed** *(as of 2026-11-29; no
-  deploy after 2026-11-26 is on record)*. App code and its dependencies: PR #43 (the Next.js app's
-  Content-Security-Policy is enforced; see "Switched off or not built"), #39 (a lint fix in
-  `src/hooks/useAuth.tsx`; the PR states no behaviour change), #40 (web dependency updates: `next`
-  16.4.5 → 16.4.6, `tailwind-merge` 3.7.0 → 3.7.1, `eslint-config-next` 16.3.8 → 16.4.6, a development dependency) and #21 (`dotenv`
-  17.4.2 → 18.0.10 in `server/`). Docs and CI only: #36 (this page), #37 and #38 (Dependabot
-  configuration), #41 (leak gate), #44 and #45 (secret scan), #42 (`SECURITY.md`) and #47
-  (`docs/DEPLOY.md`).
+  deploy after 2026-11-26 is on record)*. App code and its dependencies: PR #43 (the Next.js
+  app's Content-Security-Policy is enforced; see "Switched off or not built"), #39 (a lint fix
+  in `src/hooks/useAuth.tsx`; the PR states no behaviour change), #40 (web dependency updates:
+  `next` 16.4.5 → 16.4.6, `tailwind-merge` 3.7.0 → 3.7.1, and the development dependency
+  `eslint-config-next` 16.3.8 → 16.4.6) and #21 (`dotenv` 17.4.2 → 18.0.10 in `server/`).
+  Docs and CI only: #36 (this page), #37 and #38 (Dependabot configuration), #41 (leak gate),
+  #44 and #45 (secret scan), #42 (`SECURITY.md`) and #47 (`docs/DEPLOY.md`).
 - **Deployed 2026-11-26: the #13 review follow-ups.** Three changes, each with tests in
   `server/`. (1) `GET /api/vault/nfts` runs one holdings check at a time (concurrent requests
   share it), starts no new check for 30 seconds after one fails, and each call through the
@@ -168,9 +169,8 @@ yet deployed (marked "not yet deployed" below)._
   `src/__tests__/security-headers.test.ts` pins that header and fails if a
   `Content-Security-Policy-Report-Only` copy comes back. The last recorded deploy is `22dd1dc`
   on 2026-11-26 (see "Deployed build"); that commit is from before #43, and its `next.config.ts`
-  sends the policy as `Content-Security-Policy-Report-Only`, which blocks nothing. The enforcing header reaches the
-  live site with the first deploy that includes #43. Last read back on the live site on
-  2026-11-06: the public `/` answered 200 with the report-only header, and
+  sends the policy as `Content-Security-Policy-Report-Only`, which blocks nothing. Last read
+  back on the live site on 2026-11-06: the public `/` answered 200 with the report-only header, and
   `POST /api/csp-report` answered 204. A local sweep on 2026-11-06 (production build, home page
   and the opened Connect popover) logged no violations.
 - **The gift rails** (`/gift`). No destination is configured, so the page is a 404 by design.
