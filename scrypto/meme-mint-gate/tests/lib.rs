@@ -509,6 +509,71 @@ fn pauser_role_can_be_handed_to_a_guardian_with_pause_power_only() {
     assert!(status(&mut t).paused);
 }
 
+/// The operator badge as docs/MINT-GATE.md's step-3 runbook creates it: withdrawing denied (a
+/// stolen key cannot move it out of the server account), recall allowed to the owner badge (the
+/// owner can take it back), both rules locked. It must still prove, so the gate accepts it.
+#[test]
+fn hardened_operator_badge_mints_cannot_move_and_owner_can_recall() {
+    let mut t = setup();
+    let owner_badge = t.owner_badge;
+    let roles = FungibleResourceRoles {
+        withdraw_roles: withdraw_roles! {
+            withdrawer         => rule!(deny_all);
+            withdrawer_updater => rule!(deny_all);
+        },
+        recall_roles: recall_roles! {
+            recaller         => rule!(require(owner_badge));
+            recaller_updater => rule!(deny_all);
+        },
+        ..Default::default()
+    };
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_fungible_resource(OwnerRole::None, true, 0, roles, metadata!(), Some(dec!(1)))
+        .try_deposit_entire_worktop_or_abort(t.server.account, None)
+        .build();
+    let hardened = t
+        .ledger
+        .execute_manifest(manifest, vec![])
+        .expect_commit_success()
+        .new_resource_addresses()[0];
+
+    // Owner points the gate's operator role at it.
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_proof_from_account_of_amount(t.owner.account, owner_badge, dec!(1))
+        .set_main_role(t.gate, "operator", rule!(require(hardened)))
+        .build();
+    let signer = t.owner.signer();
+    t.ledger.execute_manifest(manifest, signer).expect_commit_success();
+
+    // It proves and mints.
+    let (server, player) = (t.server, t.player.account);
+    call_gate(&mut t, &server, Some(hardened), "mint", manifest_args!(player, "first_grid".to_string(), 1u64))
+        .expect_commit_success();
+
+    // The server key cannot move it out.
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .withdraw_from_account(server.account, hardened, dec!(1))
+        .try_deposit_entire_worktop_or_abort(t.player.account, None)
+        .build();
+    is_auth_failure_on_role(&t.ledger.execute_manifest(manifest, server.signer()), "withdrawer");
+
+    // The owner badge recalls it.
+    let vault = t.ledger.get_component_vaults(server.account, hardened)[0];
+    let manifest = ManifestBuilder::new()
+        .lock_fee_from_faucet()
+        .create_proof_from_account_of_amount(t.owner.account, owner_badge, dec!(1))
+        .recall(InternalAddress::new_or_panic(vault.0), dec!(1))
+        .try_deposit_entire_worktop_or_abort(t.owner.account, None)
+        .build();
+    let signer = t.owner.signer();
+    t.ledger.execute_manifest(manifest, signer).expect_commit_success();
+    assert_eq!(t.ledger.get_component_balance(server.account, hardened), dec!(0));
+    assert_eq!(t.ledger.get_component_balance(t.owner.account, hardened), dec!(1));
+}
+
 // ── Owner recovery ──────────────────────────────────────────────────────
 
 #[test]
