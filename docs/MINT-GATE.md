@@ -124,7 +124,10 @@ updater rules, and the gate's own `lock_owner` (test:
    a. **Badges.** `deploy-mint-gate.ts --badges` (with `GATE_OWNER_BADGE`,
       `GATE_BACKUP_ACCOUNT`) prints and previews two wallet manifests. The **operator badge**
       (supply 1) goes to the server's signing account. It cannot be withdrawn, the owner badge
-      can recall it, and both of those rules are locked. Ledger test:
+      can recall it, and both of those rules are locked. The recaller is that one owner badge, so with
+      the proposed assignment the operator badge, the gate and the collection all rest on it until
+      step 6. A plain badge without these roles would let a stolen server key move it (rotating
+      `operator` still revokes it). Ledger test:
       `hardened_operator_badge_mints_cannot_move_and_owner_can_recall`. The **backup owner
       badge** (supply 1, movable) goes to the account you name. Both manifests passed a mainnet
       `/transaction/preview` on 2026-11-29 with fixture accounts. You sign both in the wallet,
