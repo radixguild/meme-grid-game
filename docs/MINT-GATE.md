@@ -108,8 +108,9 @@ minter badge out of the server account (step 5; it cannot be recalled), locking 
 updater rules, and the gate's own `lock_owner` (test:
 `a_locked_owner_rule_cannot_be_reclaimed_but_the_collection_can_cut_the_gate_off`).
 
-**Rehearsal.** None of this has been rehearsed on Stokenet. A full Stokenet run of steps 3–4,
-including the reverse re-point, would test the recovery step end to end before mainnet.
+**Rehearsal.** None of this has been rehearsed on Stokenet. `deploy-mint-gate.ts` runs there too
+(`RADIX_NETWORK=stokenet`; any collection is accepted off mainnet). A full Stokenet run of steps
+3–4, including the reverse re-point, would test the recovery step end to end before mainnet.
 
 3. **Deploy the gate.** Publish the `meme_mint_gate` package from a CI artifact
    (`scrypto-build.yml` publishes `meme_mint_gate.wasm`/`.rpd` with `SHA256SUMS`), then call
@@ -117,14 +118,57 @@ including the reverse re-point, would test the recovery step end to end before m
    daily_cap)`. It starts paused with an empty allowlist. Read the component back from the
    Gateway: the owner role's `updater` should read `Owner`; `None` would mean a fixed rule.
 
-   **Operator badge recipe.** Supply 1, deposited into the server's signing account, with
-   withdrawing denied, recall allowed to the owner badge, and both of those rules locked (ledger
-   test: `hardened_operator_badge_mints_cannot_move_and_owner_can_recall`). A stolen server key
-   then cannot move the badge, and the owner can take it back. The recaller is that one owner
-   badge, so with the proposed assignment the operator badge, the gate and the collection all rest
-   on it until step 6. A plain badge without these roles would let a stolen server key move it
-   (rotating `operator` still revokes it). The deploy tooling for this step is in a separate PR.
-4. **Load the allowlist and switch the server.** Owner calls `set_entry` once per catalog key
+   Runbook (tooling: `server/src/services/deploy-mint-gate.ts`, helpers in
+   `mint-gate-deploy.ts`; both dry-run by default):
+
+   a. **Badges.** On the server box, `deploy-mint-gate.ts --badges` (with `GATE_OWNER_BADGE`,
+      `GATE_BACKUP_ACCOUNT`) first proves that `BOT_PRIVATE_KEY` controls the configured account
+      (`assertSignerCustody`; it stops if not), and that `GATE_OWNER_BADGE` exists and, on
+      mainnet, is the collection's `minter_updater` badge (it stops if not: that badge becomes the
+      operator badge's locked recaller; this matches the collection before step 6, and must be
+      revisited before the tooling is reused after step 6). It then prints and previews two wallet manifests. The **operator badge** (supply 1) goes to that proven account. It cannot be
+      withdrawn, the owner badge can recall it, and both of those rules are locked. The recaller
+      is that one owner badge, so with the proposed assignment the operator badge, the gate and
+      the collection all rest on it until step 6. A plain badge without these roles would let a
+      stolen server key move it (rotating `operator` still revokes it). Ledger test:
+      `hardened_operator_badge_mints_cannot_move_and_owner_can_recall`. The **backup owner badge**
+      (supply 1, movable) goes to the account you name. Both manifests passed a mainnet
+      `/transaction/preview` on 2026-11-29 with fixture accounts, run by the author and again by
+      the #52 review. You sign both in the wallet, then add both badges to the registry.
+   b. **Artifacts.** Download `scrypto-build-<sha>` for the merged `main` commit (`gh run
+      download`). The script checks `meme_mint_gate.wasm`/`.rpd` against its `SHA256SUMS`. That
+      file comes in the same download, so on its own it catches corruption, not substitution:
+      also pass `--expect-wasm-sha256 <hex>`, using the `meme_mint_gate.wasm` line that the
+      `sha256sum` step printed in that run's log.
+   c. **Dry run.** Set `GATE_COLLECTION`, `GATE_OWNER_BADGE`, `GATE_BACKUP_BADGE`,
+      `GATE_OPERATOR_BADGE` and `GATE_DAILY_CAP`, then run `deploy-mint-gate.ts --artifacts
+      <dir>`. It checks the inputs and that all four addresses exist. It checks the badges:
+      the owner badge is the collection's `minter_updater` badge, owner and backup supply 1 or 2, and the operator badge must match the recipe in (a), so a
+      plain movable badge is refused. It warns if `GATE_DAILY_CAP` is below the server's
+      `NFT_MINT_DAILY_CAP`, previews the publish, and prints the instantiate manifest.
+   d. **Apply** (you): the same command with `--apply`. It proves custody first. The server key
+      pays the fees; neither transaction needs or grants a badge. It then runs a strict
+      read-back and fails unless every check passes: the package is the one just published and
+      its code hash is the CI wasm, and its definition is the blueprint's (method-to-role auth
+      exactly as `enable_method_auth!` declares it, locked; every method runs the wasm export of
+      its own name with the receiver the source declares, since the engine only checks that a
+      named export exists; royalties off and locked; auth lives in
+      the package definition, not the wasm, so a doctored `.rpd` with the CI wasm would otherwise
+      pass); the blueprint is `MemeGridMintGate`; the owner rule is
+      **exactly** owner badge OR backup badge and can be updated; the operator rule is exactly
+      the operator badge; the pauser rule is deny-all; and the collection, paused and cap are as
+      asked. Results are written to `deploy-state.json` `mintGate`. If the publish commits and the
+      instantiate does not, re-run with `--package <package>` to resume; it first checks that
+      the package's code is the CI wasm. If you sign the instantiate in a wallet instead, nothing
+      reads it back automatically: step 3e is then the only check.
+   e. **Verify from your own machine.** The box that deployed the gate is the one whose key the
+      gate is meant to distrust, so its read-back is not enough on its own. On your machine, with
+      no key, run `deploy-mint-gate.ts --verify <component> --package <package> --artifacts
+      <dir>` with the same `GATE_*` values (`--artifacts` is required; it checks the package's
+      code and definition). Take the component and package addresses from the
+      transactions you saw, not from the box. A gate that fails `--verify` must not be wired.
+4. **Load the allowlist and switch the server.** Only after step 3e passes for the exact
+   component address you are about to wire. Owner calls `set_entry` once per catalog key
    (`server/src/game/nfts.ts`). Then, in ONE owner transaction: a proof of the collection owner
    badge, `SET_ROLE` on the collection (`Main`, `minter`,
    `require(global_caller(<gate>))`), and the gate's `unpause`. One proof covers both only if the

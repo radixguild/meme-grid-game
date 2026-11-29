@@ -284,8 +284,9 @@ start (`server/src/config/load-env.ts:116-124`).
 
 ## Not covered here
 
-- **On-chain deploys.** The blueprint deploy scripts are `server/src/services/deploy-nfts.ts` and
-  `server/src/services/deploy-meme-token.ts`. Their headers give usage and prerequisites
+- **On-chain deploys.** The blueprint deploy scripts are `server/src/services/deploy-nfts.ts`,
+  `server/src/services/deploy-meme-token.ts` and `server/src/services/deploy-mint-gate.ts` (dry run by
+  default; runbook in `docs/MINT-GATE.md`, step 3). Their headers give usage and prerequisites
   (`deploy-nfts.ts:1-13`, `deploy-meme-token.ts:1-45`). They need built wasm and rpd files; the
   vault script's header says they must be built on Linux.
   `CONTRIBUTING.md:71-84` explains how to fetch and verify that build from CI. Per
