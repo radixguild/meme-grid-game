@@ -286,6 +286,7 @@ jobs:
         run: |
           scrypto build --path meme-token
           scrypto build --path meme-nfts
+          scrypto build --path meme-mint-gate
           mkdir -p artifacts
           find . -path '*release*' -name '*.wasm' -exec cp {} artifacts/ ';'
           find . -path '*release*' -name '*.rpd' -exec cp {} artifacts/ ';'
