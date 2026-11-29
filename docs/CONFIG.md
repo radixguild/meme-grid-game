@@ -11,7 +11,7 @@ If this page and the code disagree, the code is right. Fix this page in a pull r
 
 - *Required*: "boot" means the server exits at start without it (`server/src/config/env.ts:31-33`,
   `:110-124`). "group" means the server boots without it, but switches off a feature group and logs
-  which names are missing (`server/src/config/env.ts:35-51`, `:126-132`). "optional" means the code
+  which names are missing (`server/src/config/env.ts:35-58`, `:134-140`). "optional" means the code
   has a default or skips the feature.
 - *Kind*: "secret" means it grants an action or weakens a protection if it leaks. Keep it in
   `server/secrets.env` (see "Where the server reads from" below). "public" means it is safe to
@@ -54,7 +54,7 @@ not just a restart. Every one of them ends up in the public JavaScript, so none 
 
 `server/.env.example` also names `NEXT_PUBLIC_VAULT_COMPONENT`, `NEXT_PUBLIC_MEME_RESOURCE`,
 `NEXT_PUBLIC_DAPP_DEF`, `NEXT_PUBLIC_NETWORK` and `NEXT_PUBLIC_REWARD_PHASE`. The server code
-reads none of them. The server code deliberately does not read `NEXT_PUBLIC_NETWORK` (comment at `server/src/config/env.ts:63-68`).
+reads none of them. The server code deliberately does not read `NEXT_PUBLIC_NETWORK` (comment at `server/src/config/env.ts:71-76`).
 
 ## Server (Express, `server/src/`)
 
@@ -62,7 +62,7 @@ reads none of them. The server code deliberately does not read `NEXT_PUBLIC_NETW
 
 | Name | Read at | Required | Default in code | Kind | Listed in |
 |---|---|---|---|---|---|
-| `RADIX_NETWORK` | `server/src/config/env.ts:31-33,71`; also `services/signer.ts:15`, `auth/rola.ts:22`, `auth/address-validation.ts:42` | **boot** | none in `config/env.ts`. `signer.ts:15` falls back to `stokenet` and `rola.ts:22` to `mainnet`, but the boot check exits first | public | server |
+| `RADIX_NETWORK` | `server/src/config/env.ts:31-33,79`; also `services/signer.ts:15`, `auth/rola.ts:22`, `auth/address-validation.ts:42` | **boot** | none in `config/env.ts`. `signer.ts:15` falls back to `stokenet` and `rola.ts:22` to `mainnet`, but the boot check exits first | public | server |
 | `PORT` | `server/src/index.ts:21` | optional | `3004` (`ecosystem.config.cjs:10` sets 3004) | public | root, server |
 | `HOST` | `server/src/index.ts:25` | optional | `127.0.0.1` (`ecosystem.config.cjs:11` sets the same) | public | — |
 | `NODE_ENV` | `server/src/config/load-env.ts:77,120`, `config/sentry.ts:57`, `middleware/error-handler.ts:5` | set by pm2 | — (`ecosystem.config.cjs:9` sets `production`) | public | — |
@@ -82,8 +82,8 @@ present without `NODE_ENV=production`, the server skips `.env` and `secrets.env`
 |---|---|---|---|---|---|
 | `BOT_PRIVATE_KEY` | `server/src/services/signer.ts:79,122,150`; group check `config/env.ts:35-38` | group | none | **secret** | server |
 | `BOT_KEY_TYPE` | `server/src/services/signer.ts:83` | optional | `secp256k1` | public | server |
-| `RADIX_MAINNET_ADDRESS` | `server/src/services/signer.ts:33`; group check `config/env.ts:37,80-82` (mainnet) | group | none | public | server |
-| `RADIX_STOKENET_ADDRESS` | `server/src/services/signer.ts:34`; group check `config/env.ts:80-82` (other networks) | group | none | public | server |
+| `RADIX_MAINNET_ADDRESS` | `server/src/services/signer.ts:33`; group check `config/env.ts:37,88-90` (mainnet) | group | none | public | server |
+| `RADIX_STOKENET_ADDRESS` | `server/src/services/signer.ts:34`; group check `config/env.ts:88-90` (other networks) | group | none | public | server |
 | `RADIX_ACCOUNT_ADDRESS` | `server/src/services/signer.ts:33-34` | optional | none. Used only if the network-specific name above is unset. The boot group check does not accept it in place of that name | public | — |
 
 ### Wallet sign-in (feature group "ROLA auth")
@@ -100,9 +100,9 @@ present without `NODE_ENV=production`, the server skips `.env` and `secrets.env`
 
 | Name | Read at | Required | Default in code | Kind | Listed in |
 |---|---|---|---|---|---|
-| `NFT_RESOURCE` | `server/src/services/nft-minter.ts:14`; group check `config/env.ts:48-51` | group | none | public | server |
-| `NFT_MINTER_BADGE` | `server/src/services/nft-minter.ts:15`, `services/treasury-guard.ts:38` | group | none | public | server |
-| `NFT_ICON_BASE_URL` | `server/src/services/nft-minter.ts:16` | optional | a built-in URL ending in `/nfts` (`nft-minter.ts:16`) | public | — |
+| `NFT_RESOURCE` | `server/src/services/nft-minter.ts:15`; group check `config/env.ts`, `nftMinterRequired` (resource path only) | group | none | public | server |
+| `NFT_MINTER_BADGE` | `server/src/services/nft-minter.ts:16`, `services/treasury-guard.ts:39`; group check `config/env.ts`, `nftMinterRequired` (resource path only) | group | none | public | server |
+| `NFT_ICON_BASE_URL` | `server/src/services/nft-minter.ts:17` | optional | a built-in URL ending in `/nfts` (`nft-minter.ts:17`) | public | — |
 | `NFT_MINT_VIA_GATE` | `server/src/services/nft-minter.ts`, `getMintPath` | optional | off (unset, `0`, `false`). `1` or `true` mints through the mint gate instead of off the resource (`docs/MINT-GATE.md`); any other value means no mints | public | — |
 | `NFT_MINT_GATE_COMPONENT` | `server/src/services/nft-minter.ts`, `getMintPath` | when `NFT_MINT_VIA_GATE` is on | none; missing, malformed or for another network with the flag on means no mints | public | — |
 | `NFT_MINT_OPERATOR_BADGE` | `server/src/services/nft-minter.ts`, `getMintPath`; `services/treasury-guard.ts` | when `NFT_MINT_VIA_GATE` is on | none; missing, malformed or for another network with the flag on means no mints | public | — |
@@ -160,4 +160,4 @@ valid, distinct, and none of them is the deployer account (`deploy-meme-token.ts
 `server/.env.example` names `OWNER_BADGE` and `NFT_COMPONENT`, and a search of non-test code
 finds no read of either. The deploy scripts print them as output for the operator to record
 (`server/src/services/deploy-meme-token.ts:612`, `server/src/services/deploy-nfts.ts:222`).
-`server/src/config/env.ts:45-47` says the mint path does not use `NFT_COMPONENT`.
+`server/src/config/env.ts:45-52` says neither mint path uses `NFT_COMPONENT`.

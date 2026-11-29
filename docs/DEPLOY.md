@@ -110,7 +110,7 @@ All names, where each one is read, and which ones are secret are listed in
   `<app-dir>/server/secrets.env` with mode 0600 (`server/src/config/load-env.ts:19-38,101-108`;
   `ecosystem.config.cjs:13-15`). `RADIX_NETWORK` is the only value the server needs to boot
   (`server/src/config/env.ts:31-33`). Signing, wallet sign-in and NFT minting each switch off,
-  with a log line, when their group of values is incomplete (`server/src/config/env.ts:35-51,126-132`).
+  with a log line, when their group of values is incomplete (`server/src/config/env.ts:35-58,134-140`).
 - `NFT_MINT_DAILY_CAP` unset on mainnet means mints are paused (`server/src/services/mint-cap.ts:12-19`).
   Set it on purpose.
 - **operator step, not in this repo:** write the env files on `<host>`. `CONFIG.md` lists every name
@@ -193,7 +193,7 @@ On `<host>`:
 
 - **Server log** (pm2 log for `meme-grid-server`):
   - `[config] ✓ all env groups present`, or a `[config] ⚠ … disabled — missing: …` line for each
-    group you left off on purpose (`server/src/config/env.ts:126-136`);
+    group you left off on purpose (`server/src/config/env.ts:134-144`);
   - `[migration] applied: <file>` for each new migration (`server/src/db/migrations/runner.ts:72`);
   - `[meme-grid-server] listening on 127.0.0.1:3004` (`server/src/index.ts:49-50`);
   - `[nft-mint-worker] started (30s interval; <cap>)`, where `<cap>` matches the
