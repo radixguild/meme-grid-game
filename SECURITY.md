@@ -117,7 +117,8 @@ worse than its entry says, report it privately as above.
   minting with no on-chain validation (`scrypto/meme-nfts/src/lib.rs`, the comment above
   `mint_roles`, which describes the live rule). It could also move anything else the account
   holds, including its XRD and the minter badge itself, which cannot be recalled. Cutting off a
-  moved badge takes the owner badge changing the mint rule; no such change has been tested.
+  moved badge takes the owner badge changing the mint rule; no test of that change is in this
+  repository.
 - **What limits it today** *(read from the Radix Gateway on 2026-11-29)*: on the collection
   (`resource_rdx1n2mt0t39c2ky2r99t39e78f9zmn8kxyngewutzrfmlku0sl0qv6gsf`) the mint rule is the
   minter badge or the owner badge, and only the owner badge can change it (`minter_updater`).
