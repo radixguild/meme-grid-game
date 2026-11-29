@@ -150,7 +150,9 @@ updater rules, and the gate's own `lock_owner` (test:
       pays the fees; neither transaction needs or grants a badge. It then runs a strict
       read-back and fails unless every check passes: the package is the one just published and
       its code hash is the CI wasm, and its definition is the blueprint's (method-to-role auth
-      exactly as `enable_method_auth!` declares it, locked; royalties off and locked; auth lives in
+      exactly as `enable_method_auth!` declares it, locked; every method runs the wasm export of
+      its own name with the receiver the source declares, since the engine only checks that a
+      named export exists; royalties off and locked; auth lives in
       the package definition, not the wasm, so a doctored `.rpd` with the CI wasm would otherwise
       pass); the blueprint is `MemeGridMintGate`; the owner rule is
       **exactly** owner badge OR backup badge and can be updated; the operator rule is exactly

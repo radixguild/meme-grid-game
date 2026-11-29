@@ -13,7 +13,7 @@ import { RadixEngineToolkit, NetworkId } from "@radixdlt/radix-engine-toolkit";
 import {
   readGateInputs, loadGateArtifacts, buildInstantiateManifest, buildOperatorBadgeManifest,
   buildBackupBadgeManifest, checkGateReadBack, checkOperatorBadge, checkPackage,
-  checkOwnerSideBadge, checkCollectionOwnerBadge, isExactlyAnyOfTwo, EXPECTED_METHOD_AUTH, EXPECTED_ROLES, isExactlyRequire, LIVE_COLLECTION, MAX_DAILY_CAP,
+  checkOwnerSideBadge, checkCollectionOwnerBadge, isExactlyAnyOfTwo, EXPECTED_METHOD_AUTH, EXPECTED_ROLES, EXPECTED_RECEIVERS, isExactlyRequire, LIVE_COLLECTION, MAX_DAILY_CAP,
 } from "../mint-gate-deploy";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
@@ -269,6 +269,18 @@ describe("checkPackage (code and definition)", () => {
           auth_template_is_locked: true,
           royalty_config: { is_enabled: false },
           royalty_config_is_locked: true,
+          definition: {
+            hook_exports: [],
+            function_exports: Object.fromEntries(Object.keys(EXPECTED_RECEIVERS).map((n) => [n, { code_hash: HASH, export_name: `MemeGridMintGate_${n}` }])),
+            interface: {
+              features: [],
+              is_transient: false,
+              outer_blueprint: null,
+              functions: Object.fromEntries(Object.entries(EXPECTED_RECEIVERS).map(([n, r]) => [n, {
+                receiver_info: r === null ? null : { receiver: r, reference_type: { normal: true, raw_bits: 1, direct_access: false } },
+              }])),
+            },
+          },
         }],
       },
     },
@@ -298,6 +310,18 @@ describe("checkPackage (code and definition)", () => {
       ["royalties unlocked", (g) => { bp(g).royalty_config_is_locked = false; }],
       ["two blueprints", (g) => { g.details.blueprints.items.push({ name: "Other" }); g.details.blueprints.total_count = 2; }],
       ["other blueprint", (g) => { bp(g).name = "LookAlike"; }],
+      // Routing: the engine checks only that a named export exists.
+      ["status runs the mint export", (g) => { bp(g).definition.function_exports.status.export_name = "MemeGridMintGate_mint"; bp(g).definition.interface.functions.status.receiver_info.receiver = "SelfRefMut"; }],
+      ["unpause runs set_daily_cap", (g) => { bp(g).definition.function_exports.unpause.export_name = "MemeGridMintGate_set_daily_cap"; }],
+      ["export in other code", (g) => { bp(g).definition.function_exports.mint.code_hash = "cd".repeat(32); }],
+      ["extra exported function", (g) => { bp(g).definition.function_exports.drain = { code_hash: HASH, export_name: "MemeGridMintGate_mint" }; }],
+      ["receiver changed", (g) => { bp(g).definition.interface.functions.get_entry.receiver_info.receiver = "SelfRefMut"; }],
+      ["direct access", (g) => { bp(g).definition.interface.functions.mint.receiver_info.reference_type.direct_access = true; }],
+      ["instantiate as method", (g) => { bp(g).definition.interface.functions.instantiate.receiver_info = { receiver: "SelfRef", reference_type: { normal: true, direct_access: false } }; }],
+      ["hook added", (g) => { bp(g).definition.hook_exports = [{ hook: "OnVirtualize" }]; }],
+      ["feature added", (g) => { bp(g).definition.interface.features = ["x"]; }],
+      ["transient", (g) => { bp(g).definition.interface.is_transient = true; }],
+      ["outer blueprint", (g) => { bp(g).definition.interface.outer_blueprint = "Other"; }],
     ];
     for (const [label, mutate, hash] of cases) {
       const g = good();
@@ -338,5 +362,15 @@ describe("EXPECTED_METHOD_AUTH", () => {
     assert.deepEqual(parsed, EXPECTED_METHOD_AUTH);
     const roles = [...block.slice(block.indexOf("roles {"), block.indexOf("methods {")).matchAll(/(\w+)\s*=>\s*updatable_by:\s*\[OWNER\]/g)].map((m) => m[1]);
     assert.deepEqual(roles.sort(), [...EXPECTED_ROLES].sort());
+  });
+
+  it("EXPECTED_RECEIVERS matches every pub fn's receiver in the blueprint source", () => {
+    const src = fs.readFileSync(path.join(__dirname, "../../../../scrypto/meme-mint-gate/src/lib.rs"), "utf8");
+    const impl = src.slice(src.indexOf("impl MemeGridMintGate"));
+    const parsed: Record<string, null | string> = {};
+    for (const m of impl.matchAll(/pub fn (\w+)\s*\(\s*(&mut self|&self)?/g)) {
+      parsed[m[1]] = m[2] === "&mut self" ? "SelfRefMut" : m[2] === "&self" ? "SelfRef" : null;
+    }
+    assert.deepEqual(parsed, EXPECTED_RECEIVERS);
   });
 });

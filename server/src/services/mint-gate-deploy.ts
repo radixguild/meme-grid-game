@@ -243,6 +243,23 @@ export const EXPECTED_METHOD_AUTH: Record<string, "Public" | string[]> = {
 };
 export const EXPECTED_ROLES = ["operator", "pauser"];
 
+/**
+ * Every function of the blueprint and its receiver (null = a function, not a
+ * method), from `&self` / `&mut self` in scrypto/meme-mint-gate/src/lib.rs.
+ * A test derives this from the source.
+ */
+export const EXPECTED_RECEIVERS: Record<string, null | "SelfRef" | "SelfRefMut"> = {
+  instantiate: null,
+  mint: "SelfRefMut",
+  pause: "SelfRefMut",
+  unpause: "SelfRefMut",
+  set_daily_cap: "SelfRefMut",
+  set_entry: "SelfRefMut",
+  remove_entry: "SelfRefMut",
+  status: "SelfRef",
+  get_entry: "SelfRef",
+};
+
 const sameSet = (a: unknown, b: string[]) =>
   Array.isArray(a) && a.length === b.length && b.every((x) => a.includes(x));
 
@@ -254,7 +271,14 @@ const sameSet = (a: unknown, b: string[]) =>
  *  - definition: exactly one blueprint, MemeGridMintGate, whose locked auth
  *    template is EXPECTED_METHOD_AUTH / EXPECTED_ROLES (each role updatable by
  *    the owner only), functions open (instantiate), and royalties off and
- *    locked. Shapes as the Gateway returns them for the live meme-nfts package.
+ *    locked;
+ *  - routing: every function name runs the wasm export of the same name
+ *    (`MemeGridMintGate_<name>`) in this code, with the receiver the source
+ *    declares, and nothing else (no hooks, features, transient or outer
+ *    blueprint). The engine checks only that a named export exists, not that
+ *    it matches the function name, so without this a doctored definition
+ *    could route a Public method (e.g. `status`) to the mint export.
+ * Shapes as the Gateway returns them for the live meme-nfts package.
  */
 export function checkPackage(pkgItem: any, wasmBlobHash: string): Check {
   const c = checker();
@@ -300,6 +324,31 @@ export function checkPackage(pkgItem: any, wasmBlobHash: string): Check {
 
   if (bp.royalty_config?.is_enabled === false && bp.royalty_config_is_locked === true) c.pass("royalties off and locked");
   else c.fail(`royalties: ${JSON.stringify(bp.royalty_config)} locked ${JSON.stringify(bp.royalty_config_is_locked)}`);
+
+  const def = bp.definition;
+  const fnNames = Object.keys(EXPECTED_RECEIVERS);
+  const exportsMap = def?.function_exports ?? {};
+  const fns = def?.interface?.functions ?? {};
+  const routing: string[] = [];
+  if (!sameSet(Object.keys(exportsMap), fnNames)) routing.push(`function_exports = ${JSON.stringify(Object.keys(exportsMap))}`);
+  if (!sameSet(Object.keys(fns), fnNames)) routing.push(`interface functions = ${JSON.stringify(Object.keys(fns))}`);
+  for (const name of fnNames) {
+    const ex = exportsMap[name];
+    if (ex?.export_name !== `MemeGridMintGate_${name}` || ex?.code_hash !== wasmBlobHash) routing.push(`${name} → ${JSON.stringify(ex ?? null)}`);
+    const want = EXPECTED_RECEIVERS[name];
+    const ri = fns[name]?.receiver_info;
+    const okRecv = want === null
+      ? ri === null
+      : ri?.receiver === want && ri?.reference_type?.normal === true && ri?.reference_type?.direct_access === false;
+    if (!okRecv) routing.push(`${name} receiver ${JSON.stringify(ri ?? null)} (expected ${JSON.stringify(want)})`);
+  }
+  const iface = def?.interface;
+  if (!Array.isArray(def?.hook_exports) || def.hook_exports.length !== 0) routing.push(`hook_exports = ${JSON.stringify(def?.hook_exports ?? null)}`);
+  if (!Array.isArray(iface?.features) || iface.features.length !== 0) routing.push(`features = ${JSON.stringify(iface?.features ?? null)}`);
+  if (iface?.is_transient !== false) routing.push(`is_transient = ${JSON.stringify(iface?.is_transient)}`);
+  if (iface?.outer_blueprint !== null) routing.push(`outer_blueprint = ${JSON.stringify(iface?.outer_blueprint)}`);
+  if (routing.length === 0) c.pass("every function runs its own export in this code, with the declared receiver; no hooks or features");
+  else c.fail(`function routing differs: ${routing.join("; ").slice(0, 600)}`);
 
   return c.done();
 }
