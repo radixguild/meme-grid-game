@@ -13,7 +13,7 @@ import "./fixtures/mainnet-signer-account"; // first: signer.ts reads it at impo
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { RadixEngineToolkit, NetworkId } from "@radixdlt/radix-engine-toolkit";
-import { getMintPath, buildGateMintManifest, buildNftLocalId, gateHoldFromState } from "../nft-minter";
+import { getMintPath, buildGateMintManifest, buildNftLocalId, gateHoldFromState, classifyGateFailure } from "../nft-minter";
 import { NFT_CATALOG } from "../../game/nfts";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
@@ -155,8 +155,34 @@ describe("gateHoldFromState", () => {
   });
 
   it("fails closed on an unreadable state", () => {
-    for (const bad of [undefined, null, {}, { fields: "x" }, state({ paused: "false" }), state({ daily_cap: "x" })]) {
+    for (const bad of [
+      undefined, null, {}, { fields: "x" },
+      state({ paused: "false" }), state({ daily_cap: "x" }),
+      state({ day: "" }), state({ minted_today: "" }), state({ daily_cap: "1.5" }),
+    ]) {
       assert.equal(gateHoldFromState(bad, NOW).hold, true, JSON.stringify(bad));
     }
+  });
+});
+
+describe("classifyGateFailure", () => {
+  // Constructed status bodies (not recorded from mainnet): the engine's panic
+  // text inside a CommittedFailure status, as the Gateway's error_message.
+  const failure = (msg: string) =>
+    JSON.stringify({ status: "CommittedFailure", intent_status: "CommittedFailure", error_message: msg });
+
+  it("treats pause and cap refusals as holds", () => {
+    assert.equal(classifyGateFailure(failure('ApplicationError(PanicMessage("MintGate: paused @ lib.rs"))')), "hold");
+    assert.equal(classifyGateFailure(failure('PanicMessage("MintGate: daily cap reached")')), "hold");
+  });
+
+  it("treats a role refusal as auth (stop the worker)", () => {
+    assert.equal(classifyGateFailure(failure('SystemModuleError(AuthError(Unauthorized(...operator...)))')), "auth");
+  });
+
+  it("leaves a row's own failure alone", () => {
+    assert.equal(classifyGateFailure(failure('PanicMessage("MintGate: local id already minted")')), null);
+    assert.equal(classifyGateFailure(failure('PanicMessage("MintGate: game_key is not allowlisted")')), null);
+    assert.equal(classifyGateFailure(failure("")), null);
   });
 });

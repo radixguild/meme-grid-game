@@ -85,10 +85,14 @@ export function gateHoldFromState(state: unknown, now: Date): GateHold {
   const field = (name: string) =>
     (fields as Array<{ field_name?: string; value?: unknown }>).find((f) => f?.field_name === name)?.value;
 
+  // Strict: the Gateway sends integers as decimal strings. Anything else
+  // (including "" or null, which Number() would read as 0) is unreadable.
+  const int = (v: unknown, signed = false) =>
+    typeof v === "string" && (signed ? /^-?\d{1,15}$/ : /^\d{1,15}$/).test(v) ? Number(v) : NaN;
   const paused = field("paused");
-  const dailyCap = Number(field("daily_cap"));
-  const day = Number(field("day"));
-  const mintedToday = Number(field("minted_today"));
+  const dailyCap = int(field("daily_cap"));
+  const day = int(field("day"), true);
+  const mintedToday = int(field("minted_today"));
   if (typeof paused !== "boolean" || ![dailyCap, day, mintedToday].every(Number.isSafeInteger)) {
     return { hold: true, reason: "gate state unreadable (paused/daily_cap/day/minted_today)" };
   }
@@ -101,8 +105,13 @@ export function gateHoldFromState(state: unknown, now: Date): GateHold {
   return { hold: false };
 }
 
-/** Read the gate component's state from the Gateway. Throws on any failure. */
-export async function fetchGateState(gate: string): Promise<unknown> {
+/**
+ * Read the gate component's state, and the ledger time it was read at, from
+ * the Gateway. Throws on any failure. The ledger time (the proposer round
+ * timestamp) is what the gate's Clock reads, so the hold compares days on the
+ * gate's clock, not this server's.
+ */
+export async function fetchGateState(gate: string): Promise<{ state: unknown; ledgerNow: Date }> {
   const res = await fetch(`${GATEWAY_URL}/state/entity/details`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -110,14 +119,36 @@ export async function fetchGateState(gate: string): Promise<unknown> {
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) throw new Error(`Gateway ${res.status}`);
-  const data = (await res.json()) as { items?: Array<{ details?: { state?: unknown } }> };
+  const data = (await res.json()) as {
+    ledger_state?: { proposer_round_timestamp?: string };
+    items?: Array<{ details?: { state?: unknown } }>;
+  };
   const state = data.items?.[0]?.details?.state;
   if (state === undefined) throw new Error("no component state in Gateway response");
-  return state;
+  const ledgerNow = new Date(data.ledger_state?.proposer_round_timestamp ?? "");
+  if (Number.isNaN(ledgerNow.getTime())) throw new Error("no ledger time in Gateway response");
+  return { state, ledgerNow };
 }
 
 /** Gate refusals that mean "try again later", not "this row is bad". */
 const GATE_HOLD_REFUSALS = ["MintGate: paused", "MintGate: daily cap reached"];
+
+/**
+ * Classify a failed gate mint from its committed status (as JSON):
+ *   "hold" — the gate is paused or capped: give the attempt back.
+ *   "auth" — a role refused it (the gate's `operator`, or the collection's
+ *            `minter` no longer naming the gate): every later row would fail
+ *            the same way, so give the attempt back and stop minting until a
+ *            restart with corrected config.
+ *   null   — anything else: the row's own failure, uses its attempt.
+ * Relies on the Gateway status carrying the engine's error text; if it does
+ * not, everything is null and rows fail as before (safe, but no refund).
+ */
+export function classifyGateFailure(statusJson: string): "hold" | "auth" | null {
+  if (GATE_HOLD_REFUSALS.some((r) => statusJson.includes(r))) return "hold";
+  if (/AuthError|Unauthorized/.test(statusJson)) return "auth";
+  return null;
+}
 
 /** Keys the gate accepts (scrypto/meme-mint-gate validate_key): 1-40 of a-z, 0-9, _. */
 const GATE_KEY_RULE = /^[a-z0-9_]{1,40}$/;
@@ -340,6 +371,8 @@ export function claimNextMint(now: Date = new Date()): any | null {
 /** Last misconfiguration / hold reason logged, so the 30s worker logs each one once. */
 let mintPathLoggedReason: string | null = null;
 let gateHoldLoggedReason: string | null = null;
+/** Set when a gate mint is refused by a role; minting stays off until restart. */
+let gateAuthHalted = false;
 
 export async function processOneMint(): Promise<boolean> {
   const path = getMintPath();
@@ -354,9 +387,11 @@ export async function processOneMint(): Promise<boolean> {
     return false; // NFT system not configured
   }
   if (path.mode === "gate") {
+    if (gateAuthHalted) return false; // logged once when it was set
     let hold: GateHold;
     try {
-      hold = gateHoldFromState(await fetchGateState(path.gate), new Date());
+      const { state, ledgerNow } = await fetchGateState(path.gate);
+      hold = gateHoldFromState(state, ledgerNow);
     } catch (err: any) {
       hold = { hold: true, reason: `gate state read failed: ${String(err?.message ?? err).slice(0, 120)}` };
     }
@@ -422,12 +457,18 @@ export async function processOneMint(): Promise<boolean> {
     } else {
       const fullStatus = JSON.stringify(result.status) ?? "";
       const errorMsg = fullStatus.slice(0, 200);
-      // The gate paused or filled up between the pre-check and the commit: the
-      // fee is spent, but the row is not at fault, so give the attempt back.
-      if (path.mode === "gate" && GATE_HOLD_REFUSALS.some((r) => fullStatus.includes(r))) {
+      // Not the row's fault (see classifyGateFailure): the fee is spent, but
+      // the attempt is given back. An auth refusal also stops the worker.
+      const kind = path.mode === "gate" ? classifyGateFailure(fullStatus) : null;
+      if (kind) {
         db.prepare("UPDATE nft_mint_queue SET status = 'pending', attempts = MAX(attempts - 1, 0), last_error = ? WHERE id = ?")
           .run(errorMsg, item.id);
-        console.warn(`[nft-minter] gate refused ${item.nft_key} (paused or cap); row kept pending: ${errorMsg}`);
+        if (kind === "auth") {
+          gateAuthHalted = true;
+          console.error(`[nft-minter] gate mint refused by a role (operator badge or collection minter rule); minting stopped until restart: ${errorMsg}`);
+        } else {
+          console.warn(`[nft-minter] gate refused ${item.nft_key} (paused or cap); row kept pending: ${errorMsg}`);
+        }
         return true;
       }
       db.prepare("UPDATE nft_mint_queue SET status = 'failed', last_error = ? WHERE id = ?")

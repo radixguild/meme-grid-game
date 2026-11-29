@@ -72,7 +72,7 @@ sit behind the one collection owner badge until step 6.
 
 | What happens | Effect | Recovery | Covered by a test |
 |---|---|---|---|
-| Server key / operator badge stolen | Thief mints ≤ `daily_cap` allowlisted NFTs per UTC day. No admin power. | Owner or `pauser` pauses; owner re-points `operator` to a new badge (old one is then inert); owner unpauses. | `stolen_operator_badge_is_capped_per_utc_day`, `…_is_stopped_by_a_cold_pause`, `…_has_no_admin_powers`, `rotating_the_operator_role_revokes_a_stolen_badge` |
+| Server key / operator badge stolen | Thief mints ≤ `daily_cap` allowlisted NFTs per UTC day. No admin power. | Owner or `pauser` pauses; owner re-points `operator` to a new badge (old one is then inert); set the server's `NFT_MINT_OPERATOR_BADGE` to the new badge and restart it; only then the owner unpauses. If the gate is unpaused while the server still holds the old badge, the first refused mint stops the worker until restart (the row keeps its attempt; one fee is spent). | `stolen_operator_badge_is_capped_per_utc_day`, `…_is_stopped_by_a_cold_pause`, `…_has_no_admin_powers`, `rotating_the_operator_role_revokes_a_stolen_badge` |
 | Thief exhausts the cap every day | Legitimate mints are refused (denial of service); no extra NFTs beyond the cap. | Same as above. In gate mode the server reads the gate's state before claiming a row and holds while the cap is used up or the gate is paused, so queued rows keep their attempts and no fee is spent. If the gate refuses for one of those two reasons anyway (a race), the fee is spent but the attempt is given back. | cap test; `gateHoldFromState` tests |
 | Owner badge lost | Gate keeps working; backup badge alone acts as owner. | Backup re-points the owner rule to backup **or** a replacement badge. | `backup_badge_alone_can_act_as_owner_and_replace_a_lost_owner_badge` |
 | Owner badge stolen | Thief can do anything the owner can on the gate, and on the collection (its updater rules are owner-badge only until step 6). | On the gate: the backup badge can re-point the owner rule only if it acts before the thief re-points and locks it; the race can be lost for good. On the collection: none until step 6. | gate side only (no lock test) |
@@ -144,6 +144,15 @@ account. A rule can require a badge or a signature; it cannot count.
   also holds. The parser expects the Gateway's programmatic JSON to name the struct's fields
   (`paused`, `daily_cap`, `day`, `minted_today`); that has not been checked against a deployed
   gate, and if the names are absent the worker holds rather than mints. Check it at step 3.
+- The hold compares days on the ledger's clock (the Gateway response's
+  `ledger_state.proposer_round_timestamp`), which is the clock the gate counts by, not the
+  server's.
+- After a failed gate mint: a pause or cap refusal returns the row to pending with its attempt
+  given back; a role refusal (`operator` badge or collection `minter` rule) does the same and
+  stops the worker until restart, so a misconfiguration costs one fee, not the queue. This
+  depends on the Gateway status carrying the engine's error text, which has not been checked
+  against a real gate failure; if it does not, rows fail and use attempts as before. Check it at
+  step 3.
 - `buildGateMintManifest` proves the operator badge and calls `mint(recipient, key, unlock_id)`.
   It throws on malformed inputs before a fee is spent; it cannot know whether a key is on the
   gate's allowlist.
