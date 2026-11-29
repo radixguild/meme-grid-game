@@ -43,9 +43,12 @@ custodies and mints on-chain assets.
 One person, `bigdev`, holds all of it:
 
 - **This repository's admin access.** No committed transfer date exists.
-- **The achievement-NFT collection's minter badge** sits in the server's hot signing account —
-  the account `GET /api/vault/nfts` publishes as `treasury_address` — and the collection's owner
-  badge sits in a cold account the operator controls. What each badge authorises is chain fact,
+- **The achievement-NFT collection's minter badge** sits in the server's hot signing account,
+  and the collection's owner badge sits in a cold account the operator controls. Until the
+  2026-11-13 deploy `GET /api/vault/nfts` published the signing account as `treasury_address`;
+  since then the route refuses that account and publishes `null` (`server/src/routes/vault.ts`,
+  `refuseIfSigner`; see `STATE.md`). The hot key is an open risk, not an accepted one: see
+  [`SECURITY.md`](./SECURITY.md), "Open risks". What each badge authorises is chain fact,
   not description: read `scrypto/meme-nfts/src/lib.rs` and the resource's role assignments from
   the Radix Gateway.
 - **The v1 purchase vault's owner and admin badge** has sat in an operator-held account since
