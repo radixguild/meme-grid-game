@@ -13,12 +13,15 @@ import "./fixtures/mainnet-signer-account"; // first: signer.ts reads it at impo
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { RadixEngineToolkit, NetworkId } from "@radixdlt/radix-engine-toolkit";
-import { getMintPath, buildGateMintManifest, buildNftLocalId } from "../nft-minter";
+import { getMintPath, buildGateMintManifest, buildNftLocalId, gateHoldFromState } from "../nft-minter";
 import { NFT_CATALOG } from "../../game/nfts";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
-// Real, public mainnet addresses, used only so the toolkit's address checks pass:
-// the live meme-nfts component and the live collection resource. Nothing is submitted.
+// ⚠️ NOT a gate and NOT an operator badge. These are real, public mainnet
+// addresses (the live meme-nfts component and the live collection resource),
+// used ONLY because the toolkit's parse needs addresses with a valid checksum.
+// Never copy them into NFT_MINT_GATE_COMPONENT / NFT_MINT_OPERATOR_BADGE.
+// Nothing is submitted.
 const GATE = "component_rdx1cq9z0p42ndk4ckvpha3tu3g7h2fr4k373htcmfl4d6zvgjl8s028wv";
 const OPERATOR_BADGE = "resource_rdx1n2mt0t39c2ky2r99t39e78f9zmn8kxyngewutzrfmlku0sl0qv6gsf";
 const PLAYER = MAINNET_ACCOUNTS[0];
@@ -40,10 +43,17 @@ function setGateEnv(flag: string | undefined, gate = GATE, badge = OPERATOR_BADG
 }
 
 describe("getMintPath", () => {
-  it("is the resource path when the flag is unset or not exactly on", () => {
-    for (const flag of [undefined, "", "0", "false", "yes", "on"]) {
+  it("is the resource path when the flag is unset or explicitly off", () => {
+    for (const flag of [undefined, "", "0", "false", " FALSE "]) {
       setGateEnv(flag);
       assert.deepEqual(getMintPath(), { mode: "resource" }, `flag ${JSON.stringify(flag)}`);
+    }
+  });
+
+  it("treats an unrecognised flag value as misconfigured, not as off", () => {
+    for (const flag of ["yes", "on", "enabled", "2"]) {
+      setGateEnv(flag);
+      assert.equal(getMintPath().mode, "misconfigured", `flag ${JSON.stringify(flag)}`);
     }
   });
 
@@ -61,6 +71,9 @@ describe("getMintPath", () => {
       ["account_rdx1abc", OPERATOR_BADGE],
       [GATE, "component_rdx1abc"],
       [`${GATE}"`, OPERATOR_BADGE],
+      // stokenet addresses on a mainnet server
+      ["component_tdx_2_1cq9z0p42ndk4ckvpha3tu3g7h2fr4k373htcmfl4d6zvgjl8s028wv", OPERATOR_BADGE],
+      [GATE, "resource_tdx_2_1n2mt0t39c2ky2r99t39e78f9zmn8kxyngewutzrfmlku0sl0qv6gsf"],
     ]) {
       setGateEnv("1", gate, badge);
       assert.equal(getMintPath().mode, "misconfigured", `${gate} / ${badge}`);
@@ -102,5 +115,48 @@ describe("buildGateMintManifest", () => {
     assert.throws(() => buildGateMintManifest(GATE, OPERATOR_BADGE, PLAYER, "k".repeat(41), 1), /key/);
     assert.throws(() => buildGateMintManifest(GATE, OPERATOR_BADGE, PLAYER, "first_grid", -1), /unlock id/);
     assert.throws(() => buildGateMintManifest(GATE, OPERATOR_BADGE, PLAYER, "first_grid", 1.5), /unlock id/);
+  });
+});
+
+describe("gateHoldFromState", () => {
+  // Shape of the Gateway's programmatic SBOR JSON for a component state tuple.
+  const NOW = new Date("2026-11-29T12:00:00Z");
+  const TODAY = Math.floor(NOW.getTime() / 86_400_000);
+  function state(o: { paused?: unknown; daily_cap?: string; day?: string; minted_today?: string }) {
+    const f = { paused: false, daily_cap: "3", day: String(TODAY), minted_today: "0", ...o };
+    return {
+      kind: "Tuple",
+      fields: [
+        { kind: "Reference", field_name: "collection", value: "resource_rdx1x" },
+        { kind: "U32", field_name: "daily_cap", value: f.daily_cap },
+        { kind: "I64", field_name: "day", value: f.day },
+        { kind: "U32", field_name: "minted_today", value: f.minted_today },
+        { kind: "U64", field_name: "total_minted", value: "0" },
+        { kind: "Bool", field_name: "paused", value: f.paused },
+      ],
+    };
+  }
+
+  it("does not hold an open gate under its cap", () => {
+    assert.deepEqual(gateHoldFromState(state({ minted_today: "2" }), NOW), { hold: false });
+  });
+
+  it("holds while paused", () => {
+    assert.equal(gateHoldFromState(state({ paused: true }), NOW).hold, true);
+  });
+
+  it("holds when today's cap is used up, and not once the UTC day has rolled", () => {
+    assert.equal(gateHoldFromState(state({ minted_today: "3" }), NOW).hold, true);
+    assert.equal(gateHoldFromState(state({ minted_today: "3", day: String(TODAY - 1) }), NOW).hold, false);
+  });
+
+  it("holds when the cap is 0", () => {
+    assert.equal(gateHoldFromState(state({ daily_cap: "0" }), NOW).hold, true);
+  });
+
+  it("fails closed on an unreadable state", () => {
+    for (const bad of [undefined, null, {}, { fields: "x" }, state({ paused: "false" }), state({ daily_cap: "x" })]) {
+      assert.equal(gateHoldFromState(bad, NOW).hold, true, JSON.stringify(bad));
+    }
   });
 });

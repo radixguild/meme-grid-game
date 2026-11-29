@@ -103,9 +103,9 @@ present without `NODE_ENV=production`, the server skips `.env` and `secrets.env`
 | `NFT_RESOURCE` | `server/src/services/nft-minter.ts:14`; group check `config/env.ts:48-51` | group | none | public | server |
 | `NFT_MINTER_BADGE` | `server/src/services/nft-minter.ts:15`, `services/treasury-guard.ts:38` | group | none | public | server |
 | `NFT_ICON_BASE_URL` | `server/src/services/nft-minter.ts:16` | optional | a built-in URL ending in `/nfts` (`nft-minter.ts:16`) | public | — |
-| `NFT_MINT_VIA_GATE` | `server/src/services/nft-minter.ts`, `getMintPath` | optional | off. `1` or `true` mints through the mint gate instead of off the resource (`docs/MINT-GATE.md`) | public | — |
-| `NFT_MINT_GATE_COMPONENT` | `server/src/services/nft-minter.ts`, `getMintPath` | when `NFT_MINT_VIA_GATE` is on | none; missing or malformed with the flag on means no mints | public | — |
-| `NFT_MINT_OPERATOR_BADGE` | `server/src/services/nft-minter.ts`, `getMintPath`; `services/treasury-guard.ts` | when `NFT_MINT_VIA_GATE` is on | none; missing or malformed with the flag on means no mints | public | — |
+| `NFT_MINT_VIA_GATE` | `server/src/services/nft-minter.ts`, `getMintPath` | optional | off (unset, `0`, `false`). `1` or `true` mints through the mint gate instead of off the resource (`docs/MINT-GATE.md`); any other value means no mints | public | — |
+| `NFT_MINT_GATE_COMPONENT` | `server/src/services/nft-minter.ts`, `getMintPath` | when `NFT_MINT_VIA_GATE` is on | none; missing, malformed or for another network with the flag on means no mints | public | — |
+| `NFT_MINT_OPERATOR_BADGE` | `server/src/services/nft-minter.ts`, `getMintPath`; `services/treasury-guard.ts` | when `NFT_MINT_VIA_GATE` is on | none; missing, malformed or for another network with the flag on means no mints | public | — |
 | `NFT_MINT_DAILY_CAP` | `server/src/services/mint-cap.ts:34` | optional | unset on mainnet means paused. Unset elsewhere means no cap. `0` or any value that is not a whole number also means paused (`mint-cap.ts:12-19,37-50`) | public | root only |
 
 `NFT_MINT_DAILY_CAP` is read by the server, but only the root example file lists it.

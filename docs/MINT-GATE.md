@@ -61,21 +61,30 @@ existing owner badge (`resource_rdx1thsd3yggc8upqh3eent2l8tlre6jescjflqxln87rl2u
 backup badge = a new badge the owner creates and keeps under separate key material; operator
 badge = a new badge for the server's account. `instantiate` refuses overlapping badges.
 
+**`Updatable` recovers from a LOST badge, not a STOLEN one.** The owner rule is one-of-two, so
+either badge alone is the full owner, and the gate is only as safe as the weaker of the two
+custodies. A thief holding either badge can re-point the owner rule to leave the other out and
+then lock it (the role-assignment module's `lock_owner`, which an `Updatable` owner can call);
+the gate is then theirs for good. With the proposed assignment, the gate and the collection both
+sit behind the one collection owner badge until step 6.
+
 ## Failure modes and recovery
 
 | What happens | Effect | Recovery | Covered by a test |
 |---|---|---|---|
 | Server key / operator badge stolen | Thief mints ≤ `daily_cap` allowlisted NFTs per UTC day. No admin power. | Owner or `pauser` pauses; owner re-points `operator` to a new badge (old one is then inert); owner unpauses. | `stolen_operator_badge_is_capped_per_utc_day`, `…_is_stopped_by_a_cold_pause`, `…_has_no_admin_powers`, `rotating_the_operator_role_revokes_a_stolen_badge` |
-| Thief exhausts the cap every day | Legitimate mints are refused (denial of service); no extra NFTs beyond the cap. | Same as above. Queued mints stay in the server's queue. | cap test |
+| Thief exhausts the cap every day | Legitimate mints are refused (denial of service); no extra NFTs beyond the cap. | Same as above. In gate mode the server reads the gate's state before claiming a row and holds while the cap is used up or the gate is paused, so queued rows keep their attempts and no fee is spent. If the gate refuses for one of those two reasons anyway (a race), the fee is spent but the attempt is given back. | cap test; `gateHoldFromState` tests |
 | Owner badge lost | Gate keeps working; backup badge alone acts as owner. | Backup re-points the owner rule to backup **or** a replacement badge. | `backup_badge_alone_can_act_as_owner_and_replace_a_lost_owner_badge` |
-| Owner badge stolen | Thief can do anything the owner can on the gate, and on the collection (its updater rules are owner-badge only until step 6). | On the gate: backup badge re-points the owner rule, racing the thief. On the collection: none until step 6 makes its updaters owner **or** backup. | gate side only |
+| Owner badge stolen | Thief can do anything the owner can on the gate, and on the collection (its updater rules are owner-badge only until step 6). | On the gate: the backup badge can re-point the owner rule only if it acts before the thief re-points and locks it; the race can be lost for good. On the collection: none until step 6. | gate side only (no lock test) |
+| Backup badge stolen | Same as owner badge stolen, on the gate: either badge alone is the full owner. | Owner badge races the thief, as above. If lost, the collection's owner badge can re-point the collection's `minter` away from the gate. | — |
 | Backup badge lost | No immediate effect. | Owner re-points the owner rule to owner **or** a new backup. | `owner_rule_is_updatable_not_fixed` |
 | Both owner and backup lost | Gate: owner powers gone; minting continues within the last cap until the operator is gone. | None on the gate. The collection's owner badge (if that is not also lost) can re-point the collection's minter away from the gate. | — |
 | Gate bug or wrong allowlist | Mints refused or wrong data. | Owner fixes the allowlist, or re-points the collection's `minter` rule to a new gate (or back to a badge). NFTs already minted cannot be changed (data updates denied). | allowlist tests |
 | Raw minter badge after the re-point | Cannot mint. It holds no other role on the collection, and cannot re-point `minter` (`minter_updater` = owner badge). | — | `after_repoint_gate_mints_catalog_data_and_raw_badge_cannot`, `only_the_owner_badge_can_repoint_the_collection_minter` |
-| Server flag on before the re-point | Every gate mint fails Unauthorized; the queue keeps rows (each failure uses an attempt). | Turn the flag off, or finish the re-point. | `before_repoint_gate_cannot_mint_and_raw_badge_can` |
+| Server flag on before the re-point | Every gate mint fails Unauthorized and costs a fee; each failure uses one of the row's 3 attempts. | Turn the flag off, or finish the re-point. | `before_repoint_gate_cannot_mint_and_raw_badge_can` |
+| Flag set to an unrecognised value (`on`, `yes`) | Worker mints nothing and logs why. | Set `1`/`true` or `0`/`false`. | `mint-gate-path.test.ts` |
 | Re-point done, flag still off | Every raw-badge mint fails Unauthorized. | Turn the flag on. | same |
-| Midnight skew between server and validator clocks | The server's UTC day and the gate's can differ by seconds; a mint near midnight can be refused for the cap. | Set the gate cap ≥ the server's `NFT_MINT_DAILY_CAP`, so the gate binds only on a key thief. | day-boundary assertions in the cap test |
+| Midnight skew between server and validator clocks | The server's UTC day and the gate's can differ; a mint near midnight can be refused for the cap. | Set the gate cap ≥ the server's `NFT_MINT_DAILY_CAP`, so the gate binds only on a key thief. | day-boundary assertions in the cap test |
 
 The account that holds the operator badge still pays fees and holds XRD; a stolen key can still
 move those. The gate bounds minting only.
@@ -93,38 +102,51 @@ carry no `lock_fee` (the wallet adds it).
 4. **Load the allowlist and switch the server.** Owner calls `set_entry` once per catalog key
    (`server/src/game/nfts.ts`). Then, in ONE owner transaction: a proof of the collection owner
    badge, `SET_ROLE` on the collection (`Main`, `minter`,
-   `require(global_caller(<gate>))`), and the gate's `unpause`. Then set the server's
+   `require(global_caller(<gate>))`), and the gate's `unpause`. One proof covers both only if the
+   gate's owner badge is the collection's owner badge; with any other assignment the transaction
+   needs a proof of each. Then set the server's
    `NFT_MINT_VIA_GATE=1`, `NFT_MINT_GATE_COMPONENT`, `NFT_MINT_OPERATOR_BADGE`, deploy and
    restart. Between the transaction and the restart, mints fail and stay queued.
 5. **Retire the raw minter badge.** After step 4 it already mints nothing. The owner decides
-   whether to move it to cold storage or leave it. It is withdrawable and cannot be recalled
-   (Gateway read, 2026-11-29); whether it can be burned was not read.
+   whether to move it to cold storage or leave it. A Gateway read on 2026-11-29 (in the PR #51
+   review) shows the raw minter badge (`resource_rdx1t5ykfc…a48r8s`) with supply 1, `withdrawer`
+   allow-all, `recaller` deny-all, and `burner` and `burner_updater` deny-all: it can be moved,
+   and it cannot be recalled or burned, and that cannot be changed.
 6. **Collection updaters.** Owner re-points the collection's `minter_updater`,
    `burner_updater` and `non_fungible_data_updater_updater` to owner badge **or** backup badge
    (later a DAO badge), so losing the one collection owner badge no longer freezes them.
    An option to weigh here, not chosen: Radix's native Access Controller (engine blueprint
    `AccessController`, scrypto 1.3.1: `create`, `create_proof`, `lock_primary_role`,
    `initiate_recovery_as_*`, `timed_confirm_recovery`) can hold the owner badge behind primary,
-   recovery and confirmation roles, instead of a hand-rolled backup badge.
+   recovery and confirmation roles, instead of a hand-rolled backup badge. Unlike a one-of-two
+   rule, its recovery and confirmation roles (and timed recovery) can lock and replace a stolen
+   primary, so it also bears on theft, and could hold the gate's own owner badge too.
 
 ## What is native and what is custom
 
 Minting, NFT storage, role rules and badge checks are the Radix engine's own (a native
-non-fungible resource and its role assignment). The gate adds only what an access rule cannot
-express: counting mints per day, a pause flag, and an allowlist of NFT data. A rule can require
-a badge or a signature; it cannot count.
+non-fungible resource and its role assignment). The gate adds checks an access rule cannot
+express: counting mints per day, a pause flag, an allowlist of NFT data, building the
+`<key>_<unlock_id>` local id and refusing one that exists, and requiring the recipient to be an
+account. A rule can require a badge or a signature; it cannot count.
 
 ## Server change (behind a flag)
 
 `server/src/services/nft-minter.ts`:
 
-- `NFT_MINT_VIA_GATE` — `1` or `true` turns the gate path on; anything else leaves the existing
-  resource path.
-- `NFT_MINT_GATE_COMPONENT`, `NFT_MINT_OPERATOR_BADGE` — required when the flag is on. If either
-  is missing or malformed the worker mints nothing and logs why; it does not fall back to the raw
-  badge.
+- `NFT_MINT_VIA_GATE` — `1` or `true` = gate path; unset, `0` or `false` = the existing resource
+  path; anything else = mint nothing and log why.
+- `NFT_MINT_GATE_COMPONENT`, `NFT_MINT_OPERATOR_BADGE` — required when the flag is on, and must be
+  addresses on the server's network. If either is missing or malformed the worker mints nothing
+  and logs why; it does not fall back to the raw badge.
+- Before claiming a row, the worker reads the gate's state (Gateway `/state/entity/details`) and
+  holds while the gate is paused, its cap is 0, or today's cap is used up. An unreadable state
+  also holds. The parser expects the Gateway's programmatic JSON to name the struct's fields
+  (`paused`, `daily_cap`, `day`, `minted_today`); that has not been checked against a deployed
+  gate, and if the names are absent the worker holds rather than mints. Check it at step 3.
 - `buildGateMintManifest` proves the operator badge and calls `mint(recipient, key, unlock_id)`.
-  It throws on inputs the gate would refuse, before a fee is spent.
+  It throws on malformed inputs before a fee is spent; it cannot know whether a key is on the
+  gate's allowlist.
 - `NFT_MINT_OPERATOR_BADGE` is added to the treasury guard's custody-badge set, so the NFT
   treasury route never treats the operator account as a treasury.
 
