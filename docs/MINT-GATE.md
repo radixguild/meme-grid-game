@@ -125,7 +125,8 @@ updater rules, and the gate's own `lock_owner` (test:
       `GATE_BACKUP_ACCOUNT`) first proves that `BOT_PRIVATE_KEY` controls the configured account
       (`assertSignerCustody`; it stops if not), and that `GATE_OWNER_BADGE` exists and, on
       mainnet, is the collection's `minter_updater` badge (it stops if not: that badge becomes the
-      operator badge's locked recaller). It then prints and previews two wallet manifests. The **operator badge** (supply 1) goes to that proven account. It cannot be
+      operator badge's locked recaller; this matches the collection before step 6, and must be
+      revisited before the tooling is reused after step 6). It then prints and previews two wallet manifests. The **operator badge** (supply 1) goes to that proven account. It cannot be
       withdrawn, the owner badge can recall it, and both of those rules are locked. The recaller
       is that one owner badge, so with the proposed assignment the operator badge, the gate and
       the collection all rest on it until step 6. A plain badge without these roles would let a
@@ -148,7 +149,10 @@ updater rules, and the gate's own `lock_owner` (test:
    d. **Apply** (you): the same command with `--apply`. It proves custody first. The server key
       pays the fees; neither transaction needs or grants a badge. It then runs a strict
       read-back and fails unless every check passes: the package is the one just published and
-      its code hash is the CI wasm; the blueprint is `MemeGridMintGate`; the owner rule is
+      its code hash is the CI wasm, and its definition is the blueprint's (method-to-role auth
+      exactly as `enable_method_auth!` declares it, locked; royalties off and locked; auth lives in
+      the package definition, not the wasm, so a doctored `.rpd` with the CI wasm would otherwise
+      pass); the blueprint is `MemeGridMintGate`; the owner rule is
       **exactly** owner badge OR backup badge and can be updated; the operator rule is exactly
       the operator badge; the pauser rule is deny-all; and the collection, paused and cap are as
       asked. Results are written to `deploy-state.json` `mintGate`. If the publish commits and the
@@ -158,7 +162,8 @@ updater rules, and the gate's own `lock_owner` (test:
    e. **Verify from your own machine.** The box that deployed the gate is the one whose key the
       gate is meant to distrust, so its read-back is not enough on its own. On your machine, with
       no key, run `deploy-mint-gate.ts --verify <component> --package <package> --artifacts
-      <dir>` with the same `GATE_*` values. Take the component and package addresses from the
+      <dir>` with the same `GATE_*` values (`--artifacts` is required; it checks the package's
+      code and definition). Take the component and package addresses from the
       transactions you saw, not from the box. A gate that fails `--verify` must not be wired.
 4. **Load the allowlist and switch the server.** Only after step 3e passes for the exact
    component address you are about to wire. Owner calls `set_entry` once per catalog key
