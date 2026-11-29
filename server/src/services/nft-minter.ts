@@ -6,9 +6,10 @@
  */
 
 import { getDb } from "../db/connection";
-import { signAndSubmit, waitForCommit, ACCOUNT } from "./signer";
+import { signAndSubmit, waitForCommit, ACCOUNT, GATEWAY_URL } from "./signer";
 import { isOnChainAddress } from "../middleware/validate";
 import { getMintDailyCap, utcDay } from "./mint-cap";
+import { getNetwork } from "../config/env";
 
 // These are set after deploy — loaded from deploy-state.json or env
 const NFT_RESOURCE = process.env.NFT_RESOURCE || "";
@@ -16,6 +17,141 @@ const NFT_MINTER_BADGE = process.env.NFT_MINTER_BADGE || "";
 const ICON_BASE_URL = process.env.NFT_ICON_BASE_URL || "https://memegrid.radixguild.com/nfts";
 
 const MAX_ATTEMPTS = 3;
+
+// ── Mint path: straight off the resource (today) or through the mint gate ──
+//
+// NFT_MINT_VIA_GATE switches the worker from minting straight off the resource
+// with the raw minter badge (buildMintManifest) to calling the mint-gate
+// component with the operator badge (buildGateMintManifest). The gate is
+// scrypto/meme-mint-gate; the design note is docs/MINT-GATE.md.
+//
+// Turn it on only after the collection's minter rule names the gate
+// (docs/MINT-GATE.md, rollout steps). Before that the gate cannot mint, and
+// after it the raw badge cannot, so the flag has to match the on-chain rule.
+//
+// Values: unset, "", "0" or "false" = off; "1" or "true" = on; anything else
+// (a typo such as "on" or "yes") = misconfigured, so the worker mints nothing
+// rather than guessing which path was meant. When it is on but
+// NFT_MINT_GATE_COMPONENT or NFT_MINT_OPERATOR_BADGE is missing, malformed or
+// for another network, the worker also mints nothing (fails closed) rather
+// than falling back to the raw badge. Read per call, like NFT_MINT_DAILY_CAP.
+
+export type MintPath =
+  | { mode: "resource" }
+  | { mode: "gate"; gate: string; operatorBadge: string }
+  | { mode: "misconfigured"; reason: string };
+
+export function getMintPath(): MintPath {
+  const flag = (process.env.NFT_MINT_VIA_GATE ?? "").trim().toLowerCase();
+  if (flag === "" || flag === "0" || flag === "false") return { mode: "resource" };
+  if (flag !== "1" && flag !== "true") {
+    return { mode: "misconfigured", reason: "NFT_MINT_VIA_GATE is not one of 1, true, 0, false" };
+  }
+
+  // Bech32 HRP for this server's network, so a stokenet address on mainnet
+  // (or the reverse) is refused here instead of failing every transaction.
+  const net = getNetwork() === "mainnet" ? "rdx" : "tdx_2_";
+  const gate = (process.env.NFT_MINT_GATE_COMPONENT ?? "").trim();
+  const operatorBadge = (process.env.NFT_MINT_OPERATOR_BADGE ?? "").trim();
+  if (!new RegExp(`^component_${net}1[a-z0-9]+$`).test(gate)) {
+    return { mode: "misconfigured", reason: "NFT_MINT_VIA_GATE is on but NFT_MINT_GATE_COMPONENT is missing or not a component address on this network" };
+  }
+  if (!new RegExp(`^resource_${net}1[a-z0-9]+$`).test(operatorBadge)) {
+    return { mode: "misconfigured", reason: "NFT_MINT_VIA_GATE is on but NFT_MINT_OPERATOR_BADGE is missing or not a resource address on this network" };
+  }
+  return { mode: "gate", gate, operatorBadge };
+}
+
+// ── Gate hold: do not submit while the gate would refuse ────────────────
+//
+// A refused gate mint is still a committed transaction: it costs a fee and,
+// without this check, it would use one of the row's MAX_ATTEMPTS. So in gate
+// mode the worker reads the gate's state from the Gateway before claiming a
+// row, and holds (claims nothing, spends nothing) while the gate is paused or
+// today's cap is used up. An unreadable state also holds: fail closed.
+
+export type GateHold = { hold: false } | { hold: true; reason: string };
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Decide from the gate component's state, as the Gateway's
+ * /state/entity/details returns it (programmatic SBOR JSON: a Tuple whose
+ * `fields` carry `field_name`). Pure, so it is tested without a network.
+ */
+export function gateHoldFromState(state: unknown, now: Date): GateHold {
+  const fields = (state as { fields?: unknown })?.fields;
+  if (!Array.isArray(fields)) return { hold: true, reason: "gate state unreadable (no fields)" };
+  const field = (name: string) =>
+    (fields as Array<{ field_name?: string; value?: unknown }>).find((f) => f?.field_name === name)?.value;
+
+  // Strict: the Gateway sends integers as decimal strings. Anything else
+  // (including "" or null, which Number() would read as 0) is unreadable.
+  const int = (v: unknown, signed = false) =>
+    typeof v === "string" && (signed ? /^-?\d{1,15}$/ : /^\d{1,15}$/).test(v) ? Number(v) : NaN;
+  const paused = field("paused");
+  const dailyCap = int(field("daily_cap"));
+  const day = int(field("day"), true);
+  const mintedToday = int(field("minted_today"));
+  if (typeof paused !== "boolean" || ![dailyCap, day, mintedToday].every(Number.isSafeInteger)) {
+    return { hold: true, reason: "gate state unreadable (paused/daily_cap/day/minted_today)" };
+  }
+  if (paused) return { hold: true, reason: "gate is paused" };
+  if (dailyCap === 0) return { hold: true, reason: "gate daily_cap is 0" };
+  const today = Math.floor(now.getTime() / DAY_MS);
+  if (day >= today && mintedToday >= dailyCap) {
+    return { hold: true, reason: `gate daily cap reached (${mintedToday}/${dailyCap}) for UTC day ${day}` };
+  }
+  return { hold: false };
+}
+
+/**
+ * Read the gate component's state, and the ledger time it was read at, from
+ * the Gateway. Throws on any failure. The ledger time (the proposer round
+ * timestamp) is what the gate's Clock reads, so the hold compares days on the
+ * gate's clock, not this server's.
+ */
+export async function fetchGateState(gate: string): Promise<{ state: unknown; ledgerNow: Date }> {
+  const res = await fetch(`${GATEWAY_URL}/state/entity/details`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ addresses: [gate] }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`Gateway ${res.status}`);
+  const data = (await res.json()) as {
+    ledger_state?: { proposer_round_timestamp?: string };
+    items?: Array<{ details?: { state?: unknown } }>;
+  };
+  const state = data.items?.[0]?.details?.state;
+  if (state === undefined) throw new Error("no component state in Gateway response");
+  const ledgerNow = new Date(data.ledger_state?.proposer_round_timestamp ?? "");
+  if (Number.isNaN(ledgerNow.getTime())) throw new Error("no ledger time in Gateway response");
+  return { state, ledgerNow };
+}
+
+/** Gate refusals that mean "try again later", not "this row is bad". */
+const GATE_HOLD_REFUSALS = ["MintGate: paused", "MintGate: daily cap reached"];
+
+/**
+ * Classify a failed gate mint from its committed status (as JSON):
+ *   "hold" — the gate is paused or capped: give the attempt back.
+ *   "auth" — a role refused it (the gate's `operator`, or the collection's
+ *            `minter` no longer naming the gate): every later row would fail
+ *            the same way, so give the attempt back and stop minting until a
+ *            restart with corrected config.
+ *   null   — anything else: the row's own failure, uses its attempt.
+ * Relies on the Gateway status carrying the engine's error text; if it does
+ * not, everything is null and rows fail as before (safe, but no refund).
+ */
+export function classifyGateFailure(statusJson: string): "hold" | "auth" | null {
+  if (GATE_HOLD_REFUSALS.some((r) => statusJson.includes(r))) return "hold";
+  if (/AuthError|Unauthorized/.test(statusJson)) return "auth";
+  return null;
+}
+
+/** Keys the gate accepts (scrypto/meme-mint-gate validate_key): 1-40 of a-z, 0-9, _. */
+const GATE_KEY_RULE = /^[a-z0-9_]{1,40}$/;
 
 /**
  * Escape a value for interpolation into a manifest string literal. Catalog
@@ -130,6 +266,46 @@ CALL_METHOD
 `.trim();
 }
 
+/**
+ * Build the manifest that mints through the mint gate.
+ *
+ * The gate takes only the recipient, the achievement key and the unlock id.
+ * It builds the local id itself as "<key>_<unlock_id>" (equal to
+ * buildNftLocalId for every key the gate accepts) and takes the NFT's name,
+ * description, rarity and icon from its own on-chain allowlist entry, so the
+ * server's catalog text is not sent. The gate deposits the NFT into the
+ * player's account.
+ *
+ * Throws on an input the gate would refuse, so a bad row fails before it
+ * costs a transaction fee.
+ */
+export function buildGateMintManifest(
+  gate: string,
+  operatorBadge: string,
+  playerAddress: string,
+  nftKey: string,
+  unlockId: number,
+): string {
+  if (!isOnChainAddress(playerAddress)) throw new Error("gate mint: recipient is not an on-chain account address");
+  if (!GATE_KEY_RULE.test(nftKey)) throw new Error(`gate mint: key "${nftKey.slice(0, 64)}" is not one the gate accepts`);
+  if (!Number.isSafeInteger(unlockId) || unlockId < 0) throw new Error("gate mint: unlock id must be a non-negative safe integer");
+
+  return `
+CALL_METHOD
+  Address("${ACCOUNT}")
+  "create_proof_of_amount"
+  Address("${operatorBadge}")
+  Decimal("1");
+
+CALL_METHOD
+  Address("${gate}")
+  "mint"
+  Address("${playerAddress}")
+  "${nftKey}"
+  ${unlockId}u64;
+`.trim();
+}
+
 /** Last UTC day the "cap reached" line was logged, so the 30s worker logs it once a day. */
 let capLoggedForDay: string | null = null;
 
@@ -192,9 +368,41 @@ export function claimNextMint(now: Date = new Date()): any | null {
  * Returns true if a mint was processed, false if the queue is empty or
  * today's mint cap is used up.
  */
+/** Last misconfiguration / hold reason logged, so the 30s worker logs each one once. */
+let mintPathLoggedReason: string | null = null;
+let gateHoldLoggedReason: string | null = null;
+/** Set when a gate mint is refused by a role; minting stays off until restart. */
+let gateAuthHalted = false;
+
 export async function processOneMint(): Promise<boolean> {
-  if (!NFT_RESOURCE || !NFT_MINTER_BADGE) {
+  const path = getMintPath();
+  if (path.mode === "misconfigured") {
+    if (mintPathLoggedReason !== path.reason) {
+      mintPathLoggedReason = path.reason;
+      console.error(`[nft-minter] not minting: ${path.reason}. Queued mints are kept.`);
+    }
+    return false;
+  }
+  if (path.mode === "resource" && (!NFT_RESOURCE || !NFT_MINTER_BADGE)) {
     return false; // NFT system not configured
+  }
+  if (path.mode === "gate") {
+    if (gateAuthHalted) return false; // logged once when it was set
+    let hold: GateHold;
+    try {
+      const { state, ledgerNow } = await fetchGateState(path.gate);
+      hold = gateHoldFromState(state, ledgerNow);
+    } catch (err: any) {
+      hold = { hold: true, reason: `gate state read failed: ${String(err?.message ?? err).slice(0, 120)}` };
+    }
+    if (hold.hold) {
+      if (gateHoldLoggedReason !== hold.reason) {
+        gateHoldLoggedReason = hold.reason;
+        console.warn(`[nft-minter] holding mints: ${hold.reason}. Queued mints are kept.`);
+      }
+      return false;
+    }
+    gateHoldLoggedReason = null;
   }
 
   const db = getDb();
@@ -219,14 +427,16 @@ export async function processOneMint(): Promise<boolean> {
     // rather than minting a second NFT.
     const nftId = buildNftLocalId(item.nft_key, item.nft_unlock_id);
 
-    const manifest = buildMintManifest(
-      item.radix_address,
-      nftId,
-      item.nft_key,
-      item.nft_name,
-      description,
-      item.rarity,
-    );
+    const manifest = path.mode === "gate"
+      ? buildGateMintManifest(path.gate, path.operatorBadge, item.radix_address, item.nft_key, item.nft_unlock_id)
+      : buildMintManifest(
+          item.radix_address,
+          nftId,
+          item.nft_key,
+          item.nft_name,
+          description,
+          item.rarity,
+        );
 
     const intentHash = await signAndSubmit(manifest);
     const result = await waitForCommit(intentHash);
@@ -245,7 +455,22 @@ export async function processOneMint(): Promise<boolean> {
       console.log(`[nft-minter] ✅ Minted ${item.nft_key}: ${intentHash}`);
       return true;
     } else {
-      const errorMsg = JSON.stringify(result.status).slice(0, 200);
+      const fullStatus = JSON.stringify(result.status) ?? "";
+      const errorMsg = fullStatus.slice(0, 200);
+      // Not the row's fault (see classifyGateFailure): the fee is spent, but
+      // the attempt is given back. An auth refusal also stops the worker.
+      const kind = path.mode === "gate" ? classifyGateFailure(fullStatus) : null;
+      if (kind) {
+        db.prepare("UPDATE nft_mint_queue SET status = 'pending', attempts = MAX(attempts - 1, 0), last_error = ? WHERE id = ?")
+          .run(errorMsg, item.id);
+        if (kind === "auth") {
+          gateAuthHalted = true;
+          console.error(`[nft-minter] gate mint refused by a role (operator badge or collection minter rule); minting stopped until restart: ${errorMsg}`);
+        } else {
+          console.warn(`[nft-minter] gate refused ${item.nft_key} (paused or cap); row kept pending: ${errorMsg}`);
+        }
+        return true;
+      }
       db.prepare("UPDATE nft_mint_queue SET status = 'failed', last_error = ? WHERE id = ?")
         .run(errorMsg, item.id);
       console.error(`[nft-minter] ❌ Failed ${item.nft_key}: ${errorMsg}`);

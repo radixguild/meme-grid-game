@@ -128,7 +128,9 @@ worse than its entry says, report it privately as above.
   point of failure for those changes. The minter badge can be withdrawn and cannot be recalled.
   The operator states the owner badge is held in a cold account (`PROVENANCE.md`); the Gateway
   read does not show that.
-- **Status:** open as of 2026-11-29. No fix is in place.
+- **Status:** open as of 2026-11-29. No fix is in place. A proposed fix (a mint-gate component
+  as the only minter, with an on-chain daily cap, pause and key allowlist) is described in
+  [`docs/MINT-GATE.md`](./docs/MINT-GATE.md); it is not deployed.
 
 ## Scope reminder
 

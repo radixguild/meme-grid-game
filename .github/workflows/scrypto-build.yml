@@ -1,6 +1,7 @@
 name: Scrypto build artifact
 
-# Builds the Scrypto packages (scrypto/meme-token = the v2 vault, scrypto/meme-nfts)
+# Builds the Scrypto packages (scrypto/meme-token = the v2 vault, scrypto/meme-nfts,
+# scrypto/meme-mint-gate)
 # with the `scrypto` CLI and publishes the .wasm + .rpd + SHA256SUMS as ONE workflow
 # artifact, so a deploy can take the package from a pinned commit instead of from a
 # Mac (cannot build it: blst will not compile for wasm32) or from a Rust install on
@@ -89,6 +90,7 @@ jobs:
           set -euo pipefail
           scrypto build --path meme-token
           scrypto build --path meme-nfts
+          scrypto build --path meme-mint-gate
 
       - name: Collect artifacts and checksums
         run: |
@@ -97,7 +99,7 @@ jobs:
           # Output location differs between a package and a workspace build, so
           # find it rather than assume it; the listing goes in the log.
           find . -path ./artifacts -prune -o \( -name '*.wasm' -o -name '*.rpd' \) -path '*release*' -print | sort
-          for n in meme_token meme_nfts; do
+          for n in meme_token meme_nfts meme_mint_gate; do
             for ext in wasm rpd; do
               src=$(find . -path ./artifacts -prune -o -path '*release*' -name "$n.$ext" -not -path '*/deps/*' -print | head -n1)
               test -n "$src" && test -s "$src" || { echo "missing or empty: $n.$ext"; exit 1; }
@@ -106,7 +108,7 @@ jobs:
             done
           done
           cd artifacts
-          sha256sum meme_token.wasm meme_token.rpd meme_nfts.wasm meme_nfts.rpd | tee SHA256SUMS
+          sha256sum meme_token.wasm meme_token.rpd meme_nfts.wasm meme_nfts.rpd meme_mint_gate.wasm meme_mint_gate.rpd | tee SHA256SUMS
           sha256sum --check SHA256SUMS
           ls -la
           echo "commit ${GITHUB_SHA}"
