@@ -15,15 +15,17 @@
 The record of the 2026-11-26 deploy, and of the earlier ones (2026-11-13 and 2026-11-06), is in
 [`STATE.md`](../STATE.md).
 
-**Main is ahead of the live site.** At the time of writing, `main` is at `64f1b8d` and the last
-recorded deploy is `22dd1dc`. The range includes #43, which made the app's
-`Content-Security-Policy` header enforcing instead of report-only. On 2026-11-26 the live site
-still sent `Content-Security-Policy-Report-Only`. So the next deploy is the first with the
-enforcing CSP: check the header in section 6, and sign in with a wallet in a browser before you
-call the deploy done. The range also changes dependencies in both folders (for example `next`
-in the root, `dotenv` 18 in `server/`), so take the `node_modules` copies in section 1. `dotenv`
-18 prints its "injected env" summary line (a count and a file name) to stderr, so expect it in
-the server's error log.
+**Main is ahead of the live site.** The last recorded deploy is `22dd1dc` (2026-11-26), and
+`main` has moved on since (`git log 22dd1dc..origin/main`; `STATE.md` lists the PRs as of
+2026-11-29). The range includes #43, which made the app's `Content-Security-Policy` header
+enforcing instead of report-only. The build deployed on 2026-11-26 is from before #43 and sends
+`Content-Security-Policy-Report-Only` (`next.config.ts` at `22dd1dc`); the last read of that
+header on the live site on record is `STATE.md`'s (2026-11-06). So the next deploy is the
+first with the enforcing CSP: check the header in section 6, and sign in with a wallet in a
+browser before you call the deploy done. The range also changes dependencies in both folders
+(for example `next` in the root, `dotenv` 18 in `server/`), so take the `node_modules` copies in
+section 1. `dotenv` 18 prints its "injected env" summary line (a count and a file name) to
+stderr, so expect it in the server's error log.
 
 This page covers deploying the game's two processes, the Next.js app and the Express API, from
 this repository, and rolling back to the previous build. It uses only what this repository
@@ -209,7 +211,7 @@ On `<host>`:
 - **App:** `https://<domain>/` returns 200. Its response carries an enforcing
   `Content-Security-Policy` header and no `Content-Security-Policy-Report-Only` one
   (`next.config.ts`).
-  The live site sent the report-only header until #43 is deployed (see the top of this page).
+  Builds from before #43 send the report-only header instead (see the top of this page).
 - **Public API spot checks:** the player and board counts are at least the pre-read's;
   `GET <api-url>/leaderboard` lists no guest id (an id starting `guest_`, `server/src/auth/guest-id.ts:33`); `GET <api-url>/vault/nfts` and
   `GET <api-url>/token/info` report the values in `STATE.md` ("Deployed build"), as long as
