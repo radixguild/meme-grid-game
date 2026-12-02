@@ -150,6 +150,28 @@ export function classifyGateFailure(statusJson: string): "hold" | "auth" | null 
   return null;
 }
 
+/**
+ * The text stored in nft_mint_queue.last_error (200 chars) for a failed mint.
+ *
+ * The Gateway's /transaction/status reply starts with `ledger_state`, so the
+ * first 200 characters of the whole JSON rarely reach the engine's error. Use
+ * the reply's `error_message` (top level, else the first known payload's) when
+ * there is one, so a refusal such as "MintGate: local id already minted" is
+ * kept; the mint-gate watcher (services/mint-gate-watch.ts) looks for that
+ * text. Falls back to the whole JSON. The field names follow the Gateway's
+ * documented schema and have not been checked against a real gate refusal.
+ */
+export function failureText(status: any, fullStatus: string): string {
+  const msg = typeof status?.error_message === "string" && status.error_message
+    ? status.error_message
+    : status?.known_payloads?.find?.((p: any) => typeof p?.error_message === "string" && p.error_message)?.error_message;
+  if (typeof msg !== "string") return fullStatus.slice(0, 200);
+  const label = typeof status?.status === "string" ? `${status.status}: ` : "";
+  // Keep the end: the engine's panic text sits at the end of a long error chain.
+  const room = 200 - label.length;
+  return label + (msg.length > room ? `…${msg.slice(-(room - 1))}` : msg);
+}
+
 /** Keys the gate accepts (scrypto/meme-mint-gate validate_key): 1-40 of a-z, 0-9, _. */
 const GATE_KEY_RULE = /^[a-z0-9_]{1,40}$/;
 
@@ -456,7 +478,7 @@ export async function processOneMint(): Promise<boolean> {
       return true;
     } else {
       const fullStatus = JSON.stringify(result.status) ?? "";
-      const errorMsg = fullStatus.slice(0, 200);
+      const errorMsg = failureText(result.status, fullStatus);
       // Not the row's fault (see classifyGateFailure): the fee is spent, but
       // the attempt is given back. An auth refusal also stops the worker.
       const kind = path.mode === "gate" ? classifyGateFailure(fullStatus) : null;

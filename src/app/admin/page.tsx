@@ -39,6 +39,16 @@ interface AdminStats {
   };
   recent_players: any[];
   recent_boards: any[];
+  // Mint-gate watcher (server/src/services/mint-gate-watch.ts). Optional so an
+  // older server without it still renders.
+  mint_watch?: {
+    mode: "off" | "on" | "misconfigured";
+    reason: string | null;
+    gate: string | null;
+    state: { last_state_version: number; last_run_at: number | null; last_ok_at: number | null; last_error: string | null } | null;
+    counts: { unknown_mint: number; unrecorded_mint: number; preclaimed_row: number } | null;
+    recent: Array<{ kind: string; intent_hash: string | null; local_id: string | null; recipient: string | null; queue_row_id: number | null; detail: string; detected_at: number }>;
+  };
 }
 
 export default function AdminPage() {
@@ -135,7 +145,7 @@ export default function AdminPage() {
     );
   }
 
-  const { system, stats, recent_players, recent_boards } = data;
+  const { system, stats, recent_players, recent_boards, mint_watch } = data;
 
   return (
     <div className="max-w-4xl mx-auto flex flex-col gap-6">
@@ -204,6 +214,8 @@ export default function AdminPage() {
           <StatCard label="Highest Score" value={stats.highest_score} color="text-green-400" />
         </div>
       </div>
+
+      {mint_watch && <MintWatchPanel watch={mint_watch} />}
 
       {/* Recent Players */}
       <div className="bg-[var(--bg-card)] rounded-xl border border-gray-700/40 p-4">
@@ -313,6 +325,43 @@ function Info({ label, value, color }: { label: string; value: string; color?: s
     <div>
       <div className="text-gray-500">{label}</div>
       <div className={`font-medium ${color || "text-gray-300"}`}>{value}</div>
+    </div>
+  );
+}
+
+/** Gate mints the server did not make (docs/MINT-GATE.md, "Thief mints go unnoticed"). */
+function MintWatchPanel({ watch }: { watch: NonNullable<AdminStats["mint_watch"]> }) {
+  const flagged = (watch.counts?.unknown_mint ?? 0) + (watch.counts?.preclaimed_row ?? 0);
+  const fmt = (s: number | null | undefined) => (s ? new Date(s * 1000).toLocaleString() : "never");
+  return (
+    <div className={`bg-[var(--bg-card)] rounded-xl border p-4 ${flagged > 0 ? "border-red-500/60" : "border-gray-700/40"}`}>
+      <h2 className="text-sm font-bold text-gray-400 mb-3">Mint-gate watch</h2>
+      {watch.mode === "off" && <div className="text-xs text-gray-500">Off (NFT_MINT_WATCH not set)</div>}
+      {watch.mode === "misconfigured" && <div className="text-xs text-yellow-400">Not running: {watch.reason}</div>}
+      {watch.mode === "on" && (
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-3 gap-3">
+            <StatCard label="Unknown mints" value={watch.counts?.unknown_mint ?? 0} color={(watch.counts?.unknown_mint ?? 0) > 0 ? "text-red-400" : "text-green-400"} />
+            <StatCard label="Pre-claimed rows" value={watch.counts?.preclaimed_row ?? 0} color={(watch.counts?.preclaimed_row ?? 0) > 0 ? "text-red-400" : "text-green-400"} />
+            <StatCard label="Unrecorded (server)" value={watch.counts?.unrecorded_mint ?? 0} color="text-yellow-400" />
+          </div>
+          <div className="text-gray-500">
+            Last ok run: {fmt(watch.state?.last_ok_at)} · state version {watch.state?.last_state_version ?? 0}
+            {watch.state?.last_error && <span className="text-red-400"> · last error: {watch.state.last_error}</span>}
+          </div>
+          {watch.recent.length > 0 && (
+            <ul className="space-y-1">
+              {watch.recent.map((a, i) => (
+                <li key={i} className="font-mono text-gray-300 break-all">
+                  <span className={a.kind === "unrecorded_mint" ? "text-yellow-400" : "text-red-400"}>{a.kind}</span>{" "}
+                  {a.local_id ?? "?"} → {a.recipient ? truncateAddress(a.recipient, 10) : "?"}
+                  {a.queue_row_id !== null && ` (row ${a.queue_row_id})`} · {fmt(a.detected_at)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }

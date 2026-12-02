@@ -15,6 +15,7 @@ import { getDb } from "./db/connection";
 import { runMigrations } from "./db/migrations/runner";
 import { processOneMint, getMintQueueStats } from "./services/nft-minter";
 import { getMintDailyCap } from "./services/mint-cap";
+import { startMintWatch } from "./services/mint-gate-watch";
 import { assertSignerCustody, recoverOrphanedTransactions } from "./services/signer";
 import { startAuthPurge } from "./auth/purge";
 
@@ -70,6 +71,10 @@ async function start() {
     } else {
       console.log("[nft-mint-worker] skipped (signing or NFT env incomplete)");
     }
+
+    // Mint-gate watcher: flags gate mints this server did not make. Off unless
+    // NFT_MINT_WATCH is set; read-only, so it does not depend on signing env.
+    startMintWatch();
   });
 }
 

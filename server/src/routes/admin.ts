@@ -3,6 +3,7 @@ import { getDb } from "../db/connection";
 import { getTotalPlayers, getTotalBoards } from "../db/queries/leaderboard";
 import { adminAuth } from "../middleware/admin-auth";
 import { getNetwork } from "../config/env";
+import { getMintWatchStatus } from "../services/mint-gate-watch";
 
 const router = Router();
 
@@ -72,6 +73,8 @@ router.get("/admin/stats", adminAuth, (_req, res) => {
     },
     recent_players: recentPlayers,
     recent_boards: recentBoards,
+    // Mint-gate watcher findings (services/mint-gate-watch.ts); mode "off" until NFT_MINT_WATCH is set.
+    mint_watch: getMintWatchStatus(),
   });
 });
 

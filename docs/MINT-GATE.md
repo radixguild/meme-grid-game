@@ -84,8 +84,8 @@ sit behind the one collection owner badge until step 6.
 | Backup badge lost | No immediate effect. | Owner re-points the owner rule to owner **or** a new backup. | `owner_rule_is_updatable_not_fixed` |
 | Both owner and backup lost | Gate: owner powers gone; minting continues within the last cap until the operator is gone. | None on the gate. The collection's owner badge (if that is not also lost) can re-point the collection's minter away from the gate. | — |
 | Gate bug or wrong allowlist | Mints refused or wrong data. | Owner fixes the allowlist, or re-points the collection's `minter` rule to a new gate (or back to a badge). NFTs already minted cannot be changed (data updates denied). | allowlist tests |
-| Thief pre-claims future ids | The caller picks `unlock_id`, and server ids are sequential, so a thief can mint `<key>_<next id>` to themselves inside the cap. The server's later mint of that id fails ("local id already minted"), the row is marked failed, and that player does not get the NFT. | Bounded by the cap. After recovery, the affected rows show `local id already minted` in `last_error`. | `same_unlock_cannot_mint_twice_…` |
-| Thief mints go unnoticed | Thief NFTs carry the same data as legitimate ones. Nothing in this PR compares `GateMintEvent`s with the server's queue. | **Open (follow-up):** a watcher that flags any gate mint whose transaction is not in `nft_mint_queue`. Keep `daily_cap` near real need, not the 1,000 maximum. | — |
+| Thief pre-claims future ids | The caller picks `unlock_id`, and server ids are sequential, so a thief can mint `<key>_<next id>` to themselves inside the cap. The server's later mint of that id fails ("local id already minted"), the row is marked failed, and that player does not get the NFT. | Bounded by the cap. The watcher (below) flags each affected queue row as `preclaimed_row`: from the unknown mint's local id, as soon as the row is queued, or from `last_error`. Until the watcher PR, `last_error` kept the first 200 characters of the whole status JSON, which start with `ledger_state`, so the refusal text was probably cut off; it now keeps the Gateway's `error_message` (`failureText`). The player's NFT is still not minted; the owner decides how to make that player whole. | `same_unlock_cannot_mint_twice_…`; `mint-gate-watch.test.ts` |
+| Thief mints go unnoticed | Thief NFTs carry the same data as legitimate ones, so nothing on-chain tells them apart. | **Detected when the watcher is on, not prevented.** With `NFT_MINT_WATCH=1` the server pages the gate's committed transactions from the Gateway and flags every `GateMintEvent` whose intent hash this server never submitted (`unknown_mint`), as a log line (`[mint-watch] ALERT`) and in the admin stats (`mint_watch`). Someone still has to read the log or the admin page, then pause: nothing pages a person, and the server cannot pause the gate. The watcher trusts the server's database, so a thief who controls the server box itself can hide from it. Off by default; not run against a deployed gate yet. Keep `daily_cap` near real need, not the 1,000 maximum. | `mint-gate-watch.test.ts` (constructed Gateway responses) |
 | Server catalog key not on the allowlist | Each such row costs one fee and is marked failed (`game_key is not allowlisted`). | Allowlist every catalog key at step 4 before unpausing. | `removed_key_can_no_longer_be_minted` |
 | Raw minter badge after the re-point | Cannot mint. It holds no other role on the collection, and cannot re-point `minter` (`minter_updater` = owner badge). | — | `after_repoint_gate_mints_catalog_data_and_raw_badge_cannot`, `only_the_owner_badge_can_repoint_the_collection_minter` |
 | Server flag on before the re-point | Every gate mint fails Unauthorized and costs a fee; each failure uses one of the row's 3 attempts. | Turn the flag off, or finish the re-point. | `before_repoint_gate_cannot_mint_and_raw_badge_can` |
@@ -175,7 +175,9 @@ updater rules, and the gate's own `lock_owner` (test:
    gate's owner badge is the collection's owner badge; with any other assignment the transaction
    needs a proof of each. Then set the server's
    `NFT_MINT_VIA_GATE=1`, `NFT_MINT_GATE_COMPONENT`, `NFT_MINT_OPERATOR_BADGE`, deploy and
-   restart. Between the transaction and the restart, mints fail and stay queued.
+   restart. Between the transaction and the restart, mints fail and stay queued. Set
+   `NFT_MINT_WATCH=1` in the same change, and check the admin page's `mint_watch` block after the
+   first real mint (it should show no `unknown_mint`).
 5. **Retire the raw minter badge.** After step 4 it already mints nothing. The owner decides
    whether to move it to cold storage or leave it. A Gateway read on 2026-11-29 (in the PR #51
    review) shows the raw minter badge (`resource_rdx1t5ykfc…a48r8s`) with supply 1, `withdrawer`
@@ -232,6 +234,37 @@ account. A rule can require a badge or a signature; it cannot count.
   treasury route never treats the operator account as a treasury.
 
 Tests: `server/src/services/__tests__/mint-gate-path.test.ts`.
+
+## Watcher: gate mints the server did not make
+
+`server/src/services/mint-gate-watch.ts`, off unless `NFT_MINT_WATCH` is `1`/`true`; needs
+`NFT_MINT_GATE_COMPONENT`. Read-only: it holds no key and signs nothing, so it runs whether or not
+the mint worker does.
+
+- Every `NFT_MINT_WATCH_INTERVAL_SECONDS` (default 300) it posts to the Gateway's
+  `/stream/transactions` with `affected_global_entities_filter: [<gate>]`, `order: Asc`,
+  `kind_filter: User`, the `receipt_events` opt-in, and `from_ledger_state` one past the last state
+  version it finished. Every mint writes the gate's state, so the gate is an affected entity of
+  every mint transaction.
+- For each committed transaction, each `GateMintEvent` emitted by the gate is compared with the
+  server's records: a match on `nft_mint_queue.tx_hash` is the server's; a hash only in the
+  signer's `transactions` table is the server's but unrecorded in the queue (`unrecorded_mint`, a
+  warning: the worker writes `tx_hash` only after the commit wait succeeds); anything else is
+  `unknown_mint`. The signer writes the `transactions` row before it submits, so a fresh
+  server mint is never flagged while it waits for commit.
+- `preclaimed_row`: a queue row, not yet minted, whose local id an unknown mint took (checked
+  again every run, so a row queued later is still linked), or a failed row whose `last_error`
+  says `local id already minted`. One alert per row.
+- Findings go to the `mint_gate_alerts` table (migration 018), one `[mint-watch] ALERT` (or
+  `WARN`) log line each, and the `mint_watch` block of `GET /api/admin/stats`, which the admin
+  page shows. The saved state version moves only after a page's findings are stored; a Gateway
+  error or a page it cannot read stops the run, is shown as `last_error`, and is re-read next run.
+- **Unconfirmed shapes.** The request and the event JSON (programmatic SBOR with `field_name`,
+  the local id printed as `<id>`) follow the Gateway's documented schema. No gate is deployed, so
+  the tests use constructed responses, not recorded ones. Check one real `GateMintEvent` at
+  step 3; a mismatch shows up as a run error or an alert with a parse note, never as silence.
+- Not covered: a thief who controls the server box can write the records the watcher trusts;
+  findings reach no one who is not reading the log or the admin page.
 
 ## What the ledger tests do and do not show
 
