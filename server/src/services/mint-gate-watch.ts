@@ -22,6 +22,16 @@
  * Each new finding is one log line ([mint-watch] ALERT/WARN) and shows in the
  * admin stats (GET /api/admin/stats → mint_watch). There is no paging service.
  *
+ * Positive control: no findings looks the same whether the gate is quiet or the
+ * watcher cannot see gate mints at all (an event name or emitter path that does
+ * not match the real Gateway, or a filter that misses mint transactions). So it
+ * also counts the server's own gate mints it saw ("own mints seen", table
+ * mint_gate_own_seen, migration 019) and, after a run that read to the end of
+ * the stream, warns ([mint-watch] WARN blind) when a queue row the server minted
+ * through this gate before that run started was never seen. Rows minted before
+ * the watcher first saw NFT_MINT_VIA_GATE on for this gate are not checked: they
+ * went through the raw badge, not the gate.
+ *
  * What it does not do: pause the gate (that needs the owner or pauser badge,
  * which this server must not hold), or tell an operator in real time. Someone
  * has to read the log or the admin page. It also trusts this server's database:
@@ -40,7 +50,7 @@
 import { getDb } from "../db/connection";
 import { getNetwork } from "../config/env";
 import { GATEWAY_URL } from "./signer";
-import { buildNftLocalId } from "./nft-minter";
+import { buildNftLocalId, getMintPath } from "./nft-minter";
 
 // ── Config ──────────────────────────────────────────────────────────────
 
@@ -230,9 +240,14 @@ function serverRecord(intentHash: string | null): "queue" | "signer" | null {
 
 /** Alerts for one transaction's gate mints. Pure apart from DB reads. */
 export function classifyTx(tx: StreamTx): MintAlert[] {
-  if (tx.mints.length === 0) return [];
+  return checkTx(tx).alerts;
+}
+
+/** As classifyTx, plus which server record (if any) holds the transaction. */
+function checkTx(tx: StreamTx): { record: "queue" | "signer" | null; alerts: MintAlert[] } {
+  if (tx.mints.length === 0) return { record: null, alerts: [] };
   const record = serverRecord(tx.intentHash);
-  if (record === "queue") return [];
+  if (record === "queue") return { record, alerts: [] };
 
   const alerts: MintAlert[] = [];
   for (const mint of tx.mints) {
@@ -257,7 +272,7 @@ export function classifyTx(tx: StreamTx): MintAlert[] {
     const row = preclaimedRowFor(mint.localId);
     if (row) alerts.push({ ...base, kind: "preclaimed_row", queueRowId: row.id, detail: row.detail });
   }
-  return alerts;
+  return { record, alerts };
 }
 
 /**
@@ -345,6 +360,78 @@ function logAlert(a: MintAlert): void {
   else console.error(`[mint-watch] ALERT ${a.kind}: ${a.detail} ${what}`);
 }
 
+/**
+ * Store a sighting of one of this server's gate-mint transactions. Returns true
+ * when it is new and a queue row holds it (an "own mint seen").
+ */
+function recordOwnSeen(gate: string, tx: StreamTx, record: "queue" | "signer"): boolean {
+  if (!tx.intentHash) return false;
+  const changes = getDb()
+    .prepare("INSERT OR IGNORE INTO mint_gate_own_seen (gate, intent_hash, state_version, record) VALUES (?, ?, ?, ?)")
+    .run(gate, tx.intentHash, tx.stateVersion, record).changes;
+  return changes > 0 && record === "queue";
+}
+
+/**
+ * Seconds of slack before a minted queue row counts as missed. The worker
+ * writes minted_at after it sees the commit, so the commit is earlier; the
+ * slack covers a Gateway node that serves the stream a little behind the one
+ * that confirmed the commit.
+ */
+export const BLIND_GRACE_S = 60;
+
+/**
+ * Queue rows the server minted through this gate, between gatePathSince and
+ * (caughtUpAt − BLIND_GRACE_S), whose tx_hash no run saw on the gate. Each one
+ * was committed before a run that read the stream to its end, so a watcher that
+ * sees the gate's mints must have seen it.
+ */
+export function unmatchedOwnMints(gate: string, gatePathSince: number, caughtUpAt: number): { count: number; sample: string[] } {
+  const where = `
+    FROM nft_mint_queue q
+    WHERE q.status = 'minted' AND q.tx_hash IS NOT NULL
+      AND q.minted_at >= ? AND q.minted_at < ?
+      AND NOT EXISTS (SELECT 1 FROM mint_gate_own_seen s WHERE s.gate = ? AND s.intent_hash = q.tx_hash)`;
+  const args = [gatePathSince, caughtUpAt - BLIND_GRACE_S, gate];
+  const db = getDb();
+  const count = (db.prepare(`SELECT COUNT(*) AS c ${where}`).get(...args) as { c: number }).c;
+  const sample = count === 0 ? [] : (db.prepare(`SELECT q.tx_hash ${where} ORDER BY q.minted_at LIMIT 3`).all(...args) as Array<{ tx_hash: string }>).map((r) => r.tx_hash);
+  return { count, sample };
+}
+
+/**
+ * Note when the mint worker is set to mint through this gate, and run the
+ * blind check when this run read to the end of the stream. Returns the
+ * warning line, or null.
+ */
+function updatePositiveControl(gate: string, startedAt: number, caughtUp: boolean, ownThisRun: number): string | null {
+  const db = getDb();
+  const path = getMintPath();
+  const onGate = path.mode === "gate" && path.gate === gate;
+  if (onGate) db.prepare("UPDATE mint_gate_watch_state SET gate_path_since = COALESCE(gate_path_since, ?) WHERE gate = ?").run(startedAt, gate);
+  else db.prepare("UPDATE mint_gate_watch_state SET gate_path_since = NULL WHERE gate = ?").run(gate);
+  if (caughtUp) db.prepare("UPDATE mint_gate_watch_state SET caught_up_at = ? WHERE gate = ?").run(startedAt, gate);
+
+  const st = db.prepare("SELECT gate_path_since, caught_up_at FROM mint_gate_watch_state WHERE gate = ?").get(gate) as
+    { gate_path_since: number | null; caught_up_at: number | null };
+  let warning: string | null = null;
+  let unmatched = 0;
+  if (st.gate_path_since !== null && st.caught_up_at !== null) {
+    const u = unmatchedOwnMints(gate, st.gate_path_since, st.caught_up_at);
+    unmatched = u.count;
+    if (u.count > 0) {
+      warning = `${u.count} mint(s) this server made through the gate were never seen on it (e.g. ${u.sample.join(", ")}); the watcher may be blind`;
+    }
+  }
+  db.prepare(`
+    UPDATE mint_gate_watch_state
+    SET last_run_own_mints = ?, unmatched_own_mints = ?, blind_warning = ?,
+        own_mints_seen = (SELECT COUNT(*) FROM mint_gate_own_seen WHERE gate = ? AND record = 'queue')
+    WHERE gate = ?
+  `).run(ownThisRun, unmatched, warning, gate, gate);
+  return warning;
+}
+
 function readWatermark(gate: string): number {
   const db = getDb();
   db.prepare("INSERT OR IGNORE INTO mint_gate_watch_state (gate) VALUES (?)").run(gate);
@@ -358,8 +445,13 @@ export type FetchPage = (body: unknown) => Promise<unknown>;
 export interface RunResult {
   ok: boolean;
   txsChecked: number;
-  lastStateVersion: number;
+  /** null when the saved state version could not be read. */
+  lastStateVersion: number | null;
   newAlerts: MintAlert[];
+  /** This server's gate mints (queue rows) first seen in this run. */
+  ownMintsSeen: number;
+  /** Set when a minted gate-path queue row was never seen (see unmatchedOwnMints). */
+  blindWarning: string | null;
   error?: string;
 }
 
@@ -380,48 +472,69 @@ export async function fetchStreamPage(body: unknown): Promise<unknown> {
  * new findings, and advance the saved state version past each page only after
  * that page's findings are stored. A failure leaves the state version where
  * the last stored page put it, so the next run re-reads, never skips.
+ *
+ * Never rejects: a database or Gateway failure is logged, stored as last_error
+ * when the database allows it, and returned with ok: false.
  */
 export async function runWatchOnce(gate: string, fetchPage: FetchPage = fetchStreamPage): Promise<RunResult> {
-  const db = getDb();
   const startedAt = Math.floor(Date.now() / 1000);
-  let last = readWatermark(gate);
+  let last: number | null = null;
   let txsChecked = 0;
+  let ownMintsSeen = 0;
   const newAlerts: MintAlert[] = [];
 
   try {
+    const db = getDb();
+    let mark = readWatermark(gate);
+    last = mark;
     let cursor: string | undefined;
     let atStateVersion: number | undefined;
-    const from = last + 1;
+    let caughtUp = false;
+    const from = mark + 1;
     for (let pageNo = 0; pageNo < MAX_PAGES_PER_RUN; pageNo++) {
       const page = parseStreamPage(await fetchPage(buildStreamRequest(gate, from, cursor, atStateVersion)), gate);
       // Pin later pages of this run to the first page's ledger state, so the cursor stays valid.
       atStateVersion ??= page.ledgerStateVersion;
 
-      const fresh = page.txs.filter((t) => t.stateVersion > last);
+      const fresh = page.txs.filter((t) => t.stateVersion > mark);
       db.transaction(() => {
-        for (const tx of fresh) newAlerts.push(...recordAlerts(gate, classifyTx(tx)));
+        for (const tx of fresh) {
+          const { record, alerts } = checkTx(tx);
+          if (record && recordOwnSeen(gate, tx, record)) ownMintsSeen++;
+          newAlerts.push(...recordAlerts(gate, alerts));
+        }
         if (fresh.length) {
-          last = Math.max(last, ...fresh.map((t) => t.stateVersion));
-          db.prepare("UPDATE mint_gate_watch_state SET last_state_version = ? WHERE gate = ?").run(last, gate);
+          mark = Math.max(mark, ...fresh.map((t) => t.stateVersion));
+          db.prepare("UPDATE mint_gate_watch_state SET last_state_version = ? WHERE gate = ?").run(mark, gate);
         }
       })();
+      last = mark;
       txsChecked += fresh.length;
-      if (!page.nextCursor) break;
+      if (!page.nextCursor) {
+        caughtUp = true;
+        break;
+      }
       cursor = page.nextCursor;
     }
 
     newAlerts.push(...recordAlerts(gate, preclaimedRowsFromAlerts(gate)));
     newAlerts.push(...recordAlerts(gate, preclaimedRowsFromErrors()));
+    const blindWarning = updatePositiveControl(gate, startedAt, caughtUp, ownMintsSeen);
     db.prepare("UPDATE mint_gate_watch_state SET last_run_at = ?, last_ok_at = ?, last_error = NULL WHERE gate = ?")
       .run(startedAt, startedAt, gate);
     newAlerts.forEach(logAlert);
-    return { ok: true, txsChecked, lastStateVersion: last, newAlerts };
+    if (blindWarning) console.warn(`[mint-watch] WARN blind: ${blindWarning}`);
+    return { ok: true, txsChecked, lastStateVersion: last, newAlerts, ownMintsSeen, blindWarning };
   } catch (err: any) {
     const error = String(err?.message ?? err).slice(0, 200);
-    db.prepare("UPDATE mint_gate_watch_state SET last_run_at = ?, last_error = ? WHERE gate = ?").run(startedAt, error, gate);
+    try {
+      getDb().prepare("UPDATE mint_gate_watch_state SET last_run_at = ?, last_error = ? WHERE gate = ?").run(startedAt, error, gate);
+    } catch (storeErr: any) {
+      console.error(`[mint-watch] could not store the run error: ${String(storeErr?.message ?? storeErr).slice(0, 200)}`);
+    }
     newAlerts.forEach(logAlert); // pages stored before the failure still report
-    console.error(`[mint-watch] run failed at state version ${last}: ${error}`);
-    return { ok: false, txsChecked, lastStateVersion: last, newAlerts, error };
+    console.error(`[mint-watch] run failed at state version ${last ?? "unknown"}: ${error}`);
+    return { ok: false, txsChecked, lastStateVersion: last, newAlerts, ownMintsSeen, blindWarning: null, error };
   }
 }
 
@@ -435,11 +548,17 @@ export function getMintWatchStatus() {
     reason: config.mode === "misconfigured" ? config.reason : null,
     gate: config.mode === "on" ? config.gate : null,
   };
-  if (config.mode !== "on") return { ...base, state: null, counts: null, recent: [] };
+  if (config.mode !== "on") return { ...base, state: null, counts: null, recent: [], warnings: [] as string[] };
   const db = getDb();
-  const state = db.prepare(
-    "SELECT last_state_version, last_run_at, last_ok_at, last_error FROM mint_gate_watch_state WHERE gate = ?",
-  ).get(config.gate) ?? null;
+  const state = (db.prepare(`
+    SELECT last_state_version, last_run_at, last_ok_at, last_error, own_mints_seen, last_run_own_mints,
+           caught_up_at, gate_path_since, unmatched_own_mints, blind_warning
+    FROM mint_gate_watch_state WHERE gate = ?
+  `).get(config.gate) ?? null) as {
+    last_state_version: number; last_run_at: number | null; last_ok_at: number | null; last_error: string | null;
+    own_mints_seen: number; last_run_own_mints: number; caught_up_at: number | null; gate_path_since: number | null;
+    unmatched_own_mints: number; blind_warning: string | null;
+  } | null;
   const counts = { unknown_mint: 0, unrecorded_mint: 0, preclaimed_row: 0 };
   for (const r of db.prepare("SELECT kind, COUNT(*) AS c FROM mint_gate_alerts WHERE gate = ? GROUP BY kind").all(config.gate) as Array<{ kind: AlertKind; c: number }>) {
     counts[r.kind] = r.c;
@@ -448,10 +567,50 @@ export function getMintWatchStatus() {
     SELECT kind, intent_hash, local_id, recipient, game_key, queue_row_id, detail, detected_at
     FROM mint_gate_alerts WHERE gate = ? ORDER BY id DESC LIMIT 20
   `).all(config.gate);
-  return { ...base, state, counts, recent };
+  return { ...base, state, counts, recent, warnings: watchWarnings(state, config.intervalMs, Math.floor(Date.now() / 1000)) };
+}
+
+/**
+ * Reasons the admin panel should show the watcher as not trustworthy right
+ * now: the last run failed, no run has finished for 3 intervals, or own gate
+ * mints went unseen.
+ */
+export function watchWarnings(
+  state: { last_ok_at: number | null; last_error: string | null; blind_warning: string | null } | null,
+  intervalMs: number,
+  nowS: number,
+): string[] {
+  if (!state) return ["no run yet"];
+  const out: string[] = [];
+  if (state.last_error) out.push(`last run failed: ${state.last_error}`);
+  if (state.last_ok_at === null) out.push("no run has finished yet");
+  else if (nowS - state.last_ok_at > (3 * intervalMs) / 1000) out.push("no run has finished in 3 intervals");
+  if (state.blind_warning) out.push(state.blind_warning);
+  return out;
 }
 
 // ── Scheduler ───────────────────────────────────────────────────────────
+
+/**
+ * The scheduled callback: one run at a time, and it never rejects. It runs as
+ * `void tick()` and from setInterval, where a rejection would be unhandled and
+ * Node would exit the server. A failure is logged; the saved state version is
+ * left as it was, and the next interval tries again.
+ */
+export function makeWatchTick(gate: string, run: (gate: string) => Promise<unknown> = runWatchOnce): () => Promise<void> {
+  let running = false;
+  return async () => {
+    if (running) return; // a slow run is still paging; never overlap
+    running = true;
+    try {
+      await run(gate);
+    } catch (err: any) {
+      console.error(`[mint-watch] run threw: ${String(err?.message ?? err).slice(0, 200)}`);
+    } finally {
+      running = false;
+    }
+  };
+}
 
 /** Start the watcher if NFT_MINT_WATCH is on. Returns the timer, or null. */
 export function startMintWatch(): NodeJS.Timeout | null {
@@ -464,16 +623,7 @@ export function startMintWatch(): NodeJS.Timeout | null {
     console.error(`[mint-watch] not running: ${config.reason}`);
     return null;
   }
-  let running = false;
-  const tick = async () => {
-    if (running) return; // a slow run is still paging; never overlap
-    running = true;
-    try {
-      await runWatchOnce(config.gate);
-    } finally {
-      running = false;
-    }
-  };
+  const tick = makeWatchTick(config.gate);
   console.log(`[mint-watch] started for ${config.gate} (every ${config.intervalMs / 1000}s)`);
   void tick();
   return setInterval(tick, config.intervalMs);

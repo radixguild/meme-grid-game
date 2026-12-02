@@ -17,7 +17,7 @@ import { getDb, closeDb } from "../../db/connection";
 import { runMigrations } from "../../db/migrations/runner";
 import {
   buildStreamRequest, parseStreamPage, runWatchOnce, getWatchConfig, getMintWatchStatus,
-  splitGateLocalId, DEFAULT_WATCH_INTERVAL_S,
+  splitGateLocalId, DEFAULT_WATCH_INTERVAL_S, makeWatchTick, watchWarnings, BLIND_GRACE_S,
 } from "../mint-gate-watch";
 import { failureText } from "../nft-minter";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
@@ -109,7 +109,7 @@ function fakeGateway(pages: Array<unknown | Error>) {
 // ── DB helpers ──────────────────────────────────────────────────────────
 
 /** Queue a mint for PLAYER; returns its unlock id and queue row id. */
-function queueRow(key: string, opts: { status?: string; txHash?: string; lastError?: string } = {}) {
+function queueRow(key: string, opts: { status?: string; txHash?: string; lastError?: string; mintedAt?: number } = {}) {
   const db = getDb();
   db.prepare("INSERT OR IGNORE INTO players (radix_address) VALUES (?)").run(PLAYER);
   const unlockId = Number(db.prepare(
@@ -118,6 +118,7 @@ function queueRow(key: string, opts: { status?: string; txHash?: string; lastErr
   const rowId = Number(db.prepare(
     "INSERT INTO nft_mint_queue (nft_unlock_id, radix_address, nft_key, nft_name, rarity, status, tx_hash, last_error) VALUES (?, ?, ?, ?, 'common', ?, ?, ?)",
   ).run(unlockId, PLAYER, key, key, opts.status ?? "pending", opts.txHash ?? null, opts.lastError ?? null).lastInsertRowid);
+  if (opts.mintedAt !== undefined) db.prepare("UPDATE nft_mint_queue SET minted_at = ? WHERE id = ?").run(opts.mintedAt, rowId);
   return { unlockId, rowId };
 }
 
@@ -349,6 +350,201 @@ describe("runWatchOnce", () => {
   it("reports a mint with no intent hash as unknown", async () => {
     await runWatchOnce(GATE, fakeGateway([streamPage([streamTx(100, null, [gateMintEvent("first_grid_9", THIEF, "first_grid")])])]).fetchPage);
     assert.deepEqual(alerts().map((a) => [a.kind, a.intent_hash]), [["unknown_mint", null]]);
+  });
+});
+
+// ── M2: a scheduled run never rejects ───────────────────────────────────
+
+describe("runs never reject (scheduled as void tick() and setInterval)", () => {
+  beforeEach(() => {
+    closeDb();
+    runMigrations(getDb());
+  });
+  afterEach(() => {
+    mock.restoreAll();
+    closeDb();
+  });
+
+  it("runWatchOnce resolves ok:false when the watermark read and the error write both throw", async () => {
+    const errors = mock.method(console, "error", () => {});
+    getDb().exec("DROP TABLE mint_gate_watch_state");
+    let fetched = false;
+    const result = await runWatchOnce(GATE, async () => { fetched = true; return streamPage([]); });
+    assert.equal(result.ok, false);
+    assert.equal(result.lastStateVersion, null);
+    assert.match(result.error ?? "", /mint_gate_watch_state/);
+    assert.equal(fetched, false, "no Gateway read without a watermark");
+    assert.ok(errors.mock.calls.some((c) => /could not store the run error/.test(String(c.arguments[0]))));
+    assert.ok(errors.mock.calls.some((c) => /run failed at state version unknown/.test(String(c.arguments[0]))));
+  });
+
+  it("runWatchOnce resolves ok:false and keeps the watermark when a page write throws", async () => {
+    mock.method(console, "error", () => {});
+    getDb().exec("DROP TABLE mint_gate_alerts");
+    const result = await runWatchOnce(GATE, fakeGateway([streamPage([
+      streamTx(100, "txid_rdx1thief", [gateMintEvent("first_grid_9", THIEF, "first_grid")]),
+    ])]).fetchPage);
+    assert.equal(result.ok, false);
+    assert.equal(watchState().last_state_version, 0);
+    assert.match(watchState().last_error, /mint_gate_alerts/);
+  });
+
+  it("the tick catches a run that throws, logs one line, and runs again next time", async () => {
+    const errors = mock.method(console, "error", () => {});
+    let calls = 0;
+    const tick = makeWatchTick(GATE, async () => { calls++; throw new Error("SQLITE_BUSY: database is locked"); });
+    await assert.doesNotReject(tick());
+    await assert.doesNotReject(tick());
+    assert.equal(calls, 2, "a failed run does not leave the tick stuck as running");
+    assert.equal(errors.mock.calls.filter((c) => /\[mint-watch\] run threw: SQLITE_BUSY/.test(String(c.arguments[0]))).length, 2);
+  });
+
+  it("the tick does not overlap a run still in progress", async () => {
+    let release!: () => void;
+    let calls = 0;
+    const tick = makeWatchTick(GATE, () => { calls++; return new Promise<void>((r) => { release = r; }); });
+    const first = tick();
+    await tick();
+    assert.equal(calls, 1);
+    release();
+    await first;
+  });
+});
+
+// ── M1: positive control (own mints seen, blind warning) ────────────────
+
+describe("positive control: own gate mints seen, and a warning when the watcher is blind", () => {
+  const KEYS = ["NFT_MINT_VIA_GATE", "NFT_MINT_GATE_COMPONENT", "NFT_MINT_OPERATOR_BADGE", "NFT_MINT_WATCH"] as const;
+  const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+  // Synthetic badge address: matches the shape check only.
+  const BADGE = "resource_rdx1testoperatorbadge0000000000000000000000000000000000000000";
+  let warns: ReturnType<typeof mock.method>;
+
+  beforeEach(() => {
+    closeDb();
+    runMigrations(getDb());
+    mock.method(console, "error", () => {});
+    warns = mock.method(console, "warn", () => {});
+    process.env.NFT_MINT_VIA_GATE = "1";
+    process.env.NFT_MINT_GATE_COMPONENT = GATE;
+    process.env.NFT_MINT_OPERATOR_BADGE = BADGE;
+  });
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    mock.restoreAll();
+    closeDb();
+  });
+
+  const now = () => Math.floor(Date.now() / 1000);
+  /** First run: the watcher notes that the worker mints through this gate. */
+  async function armGatePath() {
+    await runWatchOnce(GATE, fakeGateway([streamPage([])]).fetchPage);
+    getDb().prepare("UPDATE mint_gate_watch_state SET gate_path_since = ? WHERE gate = ?").run(now() - 3600, GATE);
+  }
+
+  it("healthy: counts the server's own gate mints and does not warn", async () => {
+    await armGatePath();
+    const a = queueRow("first_grid", { status: "minted", txHash: "txid_rdx1own1", mintedAt: now() - 600 });
+    const b = queueRow("big_grid", { status: "minted", txHash: "txid_rdx1own2", mintedAt: now() - 500 });
+    const result = await runWatchOnce(GATE, fakeGateway([streamPage([
+      streamTx(100, "txid_rdx1own1", [gateMintEvent(`first_grid_${a.unlockId}`, PLAYER, "first_grid")]),
+      streamTx(101, "txid_rdx1own2", [gateMintEvent(`big_grid_${b.unlockId}`, PLAYER, "big_grid")]),
+    ])]).fetchPage);
+
+    assert.equal(result.ok, true);
+    assert.equal(result.ownMintsSeen, 2);
+    assert.equal(result.blindWarning, null);
+    assert.equal(watchState().own_mints_seen, 2);
+    assert.equal(watchState().last_run_own_mints, 2);
+    assert.equal(watchState().unmatched_own_mints, 0);
+    assert.equal(watchState().blind_warning, null);
+    assert.ok(!warns.mock.calls.some((c) => /WARN blind/.test(String(c.arguments[0]))));
+
+    // A re-read of the same transactions is not counted twice.
+    await runWatchOnce(GATE, fakeGateway([streamPage([
+      streamTx(101, "txid_rdx1own2", [gateMintEvent(`big_grid_${b.unlockId}`, PLAYER, "big_grid")]),
+    ])]).fetchPage);
+    assert.equal(watchState().own_mints_seen, 2);
+    assert.equal(watchState().last_run_own_mints, 0);
+  });
+
+  it("blind: the stream shows nothing the parser recognises, but the server minted through the gate", async () => {
+    await armGatePath();
+    const row = queueRow("first_grid", { status: "minted", txHash: "txid_rdx1own1", mintedAt: now() - 600 });
+    // Same transaction, but the real event name differs from what the parser expects.
+    const ev = gateMintEvent(`first_grid_${row.unlockId}`, PLAYER, "first_grid") as any;
+    ev.name = "MintGateMintEvent";
+    const result = await runWatchOnce(GATE, fakeGateway([streamPage([streamTx(100, "txid_rdx1own1", [ev])])]).fetchPage);
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(alerts(), [], "no finding: on its own this looks like a quiet gate");
+    assert.equal(result.ownMintsSeen, 0);
+    assert.match(result.blindWarning ?? "", /1 mint\(s\).*txid_rdx1own1.*blind/);
+    assert.equal(watchState().unmatched_own_mints, 1);
+    assert.match(watchState().blind_warning, /txid_rdx1own1/);
+    assert.ok(warns.mock.calls.some((c) => /\[mint-watch\] WARN blind: .*txid_rdx1own1/.test(String(c.arguments[0]))));
+
+    process.env.NFT_MINT_WATCH = "1";
+    const status = getMintWatchStatus();
+    assert.ok(status.warnings.some((w) => /never seen/.test(w)));
+  });
+
+  it("an unrecorded_mint sighting counts as seen (no false blind warning from the tx_hash race)", async () => {
+    await armGatePath();
+    getDb().prepare("INSERT INTO transactions (intent_hash, purpose, status) VALUES (?, 'general', 'committed')").run("txid_rdx1race");
+    // Watcher reads the mint before the worker wrote tx_hash…
+    await runWatchOnce(GATE, fakeGateway([streamPage([
+      streamTx(100, "txid_rdx1race", [gateMintEvent("first_grid_1", PLAYER, "first_grid")]),
+    ])]).fetchPage);
+    // …then the worker writes it.
+    queueRow("first_grid", { status: "minted", txHash: "txid_rdx1race", mintedAt: now() - 600 });
+    const result = await runWatchOnce(GATE, fakeGateway([streamPage([])]).fetchPage);
+    assert.equal(result.blindWarning, null);
+    assert.equal(watchState().unmatched_own_mints, 0);
+  });
+
+  it("does not judge rows minted inside the grace window, before the gate path, or when the run did not reach the end", async () => {
+    await armGatePath();
+    const since = watchState().gate_path_since as number;
+    queueRow("first_grid", { status: "minted", txHash: "txid_rdx1recent", mintedAt: now() - Math.floor(BLIND_GRACE_S / 2) });
+    queueRow("big_grid", { status: "minted", txHash: "txid_rdx1rawbadge", mintedAt: since - 10 });
+    let result = await runWatchOnce(GATE, fakeGateway([streamPage([])]).fetchPage);
+    assert.equal(result.blindWarning, null);
+
+    // A run that stops at the page cap has not read to the end: no blind check from it.
+    getDb().prepare("UPDATE mint_gate_watch_state SET caught_up_at = NULL WHERE gate = ?").run(GATE);
+    queueRow("full_board", { status: "minted", txHash: "txid_rdx1old", mintedAt: now() - 600 });
+    const pages = Array.from({ length: 20 }, (_, i) => streamPage([streamTx(1000 + i, `txid_rdx1other${i}`, [])], `c${i + 1}`));
+    result = await runWatchOnce(GATE, fakeGateway(pages).fetchPage);
+    assert.equal(result.ok, true);
+    assert.equal(watchState().caught_up_at, null);
+    assert.equal(result.blindWarning, null);
+  });
+
+  it("does not check at all while the worker does not mint through this gate", async () => {
+    delete process.env.NFT_MINT_VIA_GATE;
+    queueRow("first_grid", { status: "minted", txHash: "txid_rdx1rawbadge", mintedAt: now() - 600 });
+    await runWatchOnce(GATE, fakeGateway([streamPage([])]).fetchPage);
+    const result = await runWatchOnce(GATE, fakeGateway([streamPage([])]).fetchPage);
+    assert.equal(watchState().gate_path_since, null);
+    assert.equal(result.blindWarning, null);
+  });
+});
+
+describe("watchWarnings (admin panel red state)", () => {
+  const I = 300_000;
+  it("is empty for a recent ok run", () => {
+    assert.deepEqual(watchWarnings({ last_ok_at: 1000, last_error: null, blind_warning: null }, I, 1000 + 600), []);
+  });
+  it("flags a failed run, a stale last ok run, no finished run, and a blind warning", () => {
+    assert.match(watchWarnings({ last_ok_at: 1000, last_error: "Gateway 503", blind_warning: null }, I, 1001)[0], /503/);
+    assert.match(watchWarnings({ last_ok_at: 1000, last_error: null, blind_warning: null }, I, 1000 + 901)[0], /3 intervals/);
+    assert.match(watchWarnings({ last_ok_at: null, last_error: null, blind_warning: null }, I, 1000)[0], /no run has finished/);
+    assert.match(watchWarnings({ last_ok_at: 1000, last_error: null, blind_warning: "x never seen" }, I, 1001)[0], /never seen/);
+    assert.deepEqual(watchWarnings(null, I, 1000), ["no run yet"]);
   });
 });
 

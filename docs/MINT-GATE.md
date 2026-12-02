@@ -108,9 +108,26 @@ minter badge out of the server account (step 5; it cannot be recalled), locking 
 updater rules, and the gate's own `lock_owner` (test:
 `a_locked_owner_rule_cannot_be_reclaimed_but_the_collection_can_cut_the_gate_off`).
 
-**Rehearsal.** None of this has been rehearsed on Stokenet. `deploy-mint-gate.ts` runs there too
-(`RADIX_NETWORK=stokenet`; any collection is accepted off mainnet). A full Stokenet run of steps
-3–4, including the reverse re-point, would test the recovery step end to end before mainnet.
+**Checks before and during the rollout (owner ruling, 2 Dec 2026: no Stokenet rehearsal).**
+There is no Stokenet run of these steps. What stands in for one:
+- **Ledger tests in CI** (`scrypto/meme-mint-gate/tests/lib.rs`, below), against a stand-in
+  collection, not the live resource.
+- **A mainnet `/transaction/preview` of every manifest before the owner signs it.**
+- **Step 3 deploys the gate paused, with an empty allowlist and no power:** the collection's
+  minter rule does not name it until step 4, so it cannot mint.
+- **The reverse re-point** (step 4 undone, minter rule back to the raw badge) is covered by the
+  ledger test `collection_minter_can_be_repointed_back_from_the_gate_to_the_raw_badge` on the
+  stand-in collection, and its manifest is previewed on mainnet before step 4 is signed, so the
+  way back is checked before the way in.
+- **Gateway shapes on the real gate.** The gate state field names the mint worker reads
+  (`paused`, `daily_cap`, `day`, `minted_today`) and the refused-mint error text it matches
+  (`MintGate: paused`, `MintGate: daily cap reached`, `MintGate: local id already minted`) come
+  from the blueprint and the ledger tests, not from a live Gateway. They are checked on the real
+  paused gate at step 3 (state read-back; a previewed mint should be refused with
+  `MintGate: paused`), and again at the first gate mints in step 4, with a low `daily_cap`.
+
+`deploy-mint-gate.ts` can still target Stokenet (`RADIX_NETWORK=stokenet`); that support is left in
+the code but is not part of this plan.
 
 3. **Deploy the gate.** Publish the `meme_mint_gate` package from a CI artifact
    (`scrypto-build.yml` publishes `meme_mint_gate.wasm`/`.rpd` with `SHA256SUMS`), then call
@@ -176,8 +193,13 @@ updater rules, and the gate's own `lock_owner` (test:
    needs a proof of each. Then set the server's
    `NFT_MINT_VIA_GATE=1`, `NFT_MINT_GATE_COMPONENT`, `NFT_MINT_OPERATOR_BADGE`, deploy and
    restart. Between the transaction and the restart, mints fail and stay queued. Set
-   `NFT_MINT_WATCH=1` in the same change, and check the admin page's `mint_watch` block after the
-   first real mint (it should show no `unknown_mint`).
+   `NFT_MINT_WATCH=1` in the same change. At the first mainnet gate mints, check the admin page's
+   `mint_watch` block: **"Own mints seen" must go above 0** once the server's first gate mint is
+   older than one watch interval, and there must be no warning and no `unknown_mint`. "Own mints
+   seen" at 0 with gate mints in the queue means the watcher is blind, not that the gate is clean
+   (see "Watcher" below). Also save one real `/stream/transactions` page holding a server gate
+   mint and compare it with the test fixture (event `name`, `emitter.entity.entity_address`,
+   field kinds, the `<id>` form of the local id, `utc_day` as a string).
 5. **Retire the raw minter badge.** After step 4 it already mints nothing. The owner decides
    whether to move it to cold storage or leave it. A Gateway read on 2026-11-29 (in the PR #51
    review) shows the raw minter badge (`resource_rdx1t5ykfc…a48r8s`) with supply 1, `withdrawer`
@@ -261,10 +283,37 @@ the mint worker does.
   error or a page it cannot read stops the run, is shown as `last_error`, and is re-read next run.
 - **Unconfirmed shapes.** The request and the event JSON (programmatic SBOR with `field_name`,
   the local id printed as `<id>`) follow the Gateway's documented schema. No gate is deployed, so
-  the tests use constructed responses, not recorded ones. Check one real `GateMintEvent` at
-  step 3; a mismatch shows up as a run error or an alert with a parse note, never as silence.
+  the tests use constructed responses, not recorded ones. The gate cannot mint at step 3, so the
+  first real `GateMintEvent` is checked at the first mainnet gate mints (step 4). A field the
+  parser cannot read shows up as a run error or an alert with a parse note. An event name,
+  emitter path or filter that does not match the real Gateway shows up only through the positive
+  control below: the parser skips those events without an error.
+- **Positive control ("own mints seen").** Every gate-mint transaction the watcher sees that the
+  server submitted is stored (`mint_gate_own_seen`, migration 019); the ones a queue row holds as
+  `tx_hash` are counted as "own mints seen", per run and in total, in the admin status. After a
+  run that read the stream to its end, it lists queue rows the server minted through this gate
+  before that run started (with 60 s of slack) that no run saw. If there are any, it logs
+  `[mint-watch] WARN blind` and sets `blind_warning`, and the admin panel turns red. Rows minted
+  before the watcher first saw `NFT_MINT_VIA_GATE` on for the same gate are not checked (they went
+  through the raw badge); a server mint first seen as `unrecorded_mint` counts as seen. The check
+  is time-based (`nft_mint_queue.minted_at`), because the queue stores no ledger state version.
+- **Admin panel red state.** The panel border is red when there are `unknown_mint` or
+  `preclaimed_row` findings, when the last run failed, when no run has finished in 3 intervals,
+  or when the blind warning is set (`warnings` in the status).
+- **Never rejects.** A run catches its own errors, including a failed database read of the saved
+  state version and a failed write of `last_error`, and the scheduled tick catches anything left,
+  so a database fault cannot become an unhandled rejection that exits the server. The saved state
+  version stays where it was and the next interval tries again.
 - Not covered: a thief who controls the server box can write the records the watcher trusts;
   findings reach no one who is not reading the log or the admin page.
+- **Known limits (not built).** (1) A watcher run that lands between a server mint's commit and the
+  worker's `tx_hash` write files it as `unrecorded_mint`, and that alert is not re-checked or
+  cleared later (it does count as seen for the positive control). (2) The watcher sees only mints
+  through `NFT_MINT_GATE_COMPONENT`; a mint by any other minter of the collection (the raw minter
+  badge before step 4, or another gate) is not seen. A resource-level watch would cover every
+  minter. (3) `preclaimed_row` from `last_error` flags any row the gate refused with
+  "local id already minted", without checking who minted that id; no path was found where the
+  server's own retry does this, but it is not ruled out by a check.
 
 ## What the ledger tests do and do not show
 
