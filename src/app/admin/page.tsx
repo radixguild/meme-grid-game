@@ -45,9 +45,15 @@ interface AdminStats {
     mode: "off" | "on" | "misconfigured";
     reason: string | null;
     gate: string | null;
-    state: { last_state_version: number; last_run_at: number | null; last_ok_at: number | null; last_error: string | null } | null;
+    state: {
+      last_state_version: number; last_run_at: number | null; last_ok_at: number | null; last_error: string | null;
+      // Positive control (migration 019); optional so an older server still renders.
+      own_mints_seen?: number; last_run_own_mints?: number; unmatched_own_mints?: number; blind_warning?: string | null;
+    } | null;
     counts: { unknown_mint: number; unrecorded_mint: number; preclaimed_row: number } | null;
     recent: Array<{ kind: string; intent_hash: string | null; local_id: string | null; recipient: string | null; queue_row_id: number | null; detail: string; detected_at: number }>;
+    // Why the watcher is not trustworthy right now (failed or stale runs, own mints unseen).
+    warnings?: string[];
   };
 }
 
@@ -332,21 +338,29 @@ function Info({ label, value, color }: { label: string; value: string; color?: s
 /** Gate mints the server did not make (docs/MINT-GATE.md, "Thief mints go unnoticed"). */
 function MintWatchPanel({ watch }: { watch: NonNullable<AdminStats["mint_watch"]> }) {
   const flagged = (watch.counts?.unknown_mint ?? 0) + (watch.counts?.preclaimed_row ?? 0);
+  const warnings = watch.warnings ?? [];
   const fmt = (s: number | null | undefined) => (s ? new Date(s * 1000).toLocaleString() : "never");
   return (
-    <div className={`bg-[var(--bg-card)] rounded-xl border p-4 ${flagged > 0 ? "border-red-500/60" : "border-gray-700/40"}`}>
+    <div className={`bg-[var(--bg-card)] rounded-xl border p-4 ${flagged > 0 || warnings.length > 0 ? "border-red-500/60" : "border-gray-700/40"}`}>
       <h2 className="text-sm font-bold text-gray-400 mb-3">Mint-gate watch</h2>
       {watch.mode === "off" && <div className="text-xs text-gray-500">Off (NFT_MINT_WATCH not set)</div>}
       {watch.mode === "misconfigured" && <div className="text-xs text-yellow-400">Not running: {watch.reason}</div>}
       {watch.mode === "on" && (
         <div className="space-y-3 text-xs">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <StatCard label="Unknown mints" value={watch.counts?.unknown_mint ?? 0} color={(watch.counts?.unknown_mint ?? 0) > 0 ? "text-red-400" : "text-green-400"} />
             <StatCard label="Pre-claimed rows" value={watch.counts?.preclaimed_row ?? 0} color={(watch.counts?.preclaimed_row ?? 0) > 0 ? "text-red-400" : "text-green-400"} />
             <StatCard label="Unrecorded (server)" value={watch.counts?.unrecorded_mint ?? 0} color="text-yellow-400" />
+            <StatCard label="Own mints seen" value={watch.state?.own_mints_seen ?? 0} color={(watch.state?.unmatched_own_mints ?? 0) > 0 ? "text-red-400" : "text-gray-300"} />
           </div>
+          {warnings.length > 0 && (
+            <ul className="space-y-1 text-red-400">
+              {warnings.map((w, i) => <li key={i}>⚠ {w}</li>)}
+            </ul>
+          )}
           <div className="text-gray-500">
             Last ok run: {fmt(watch.state?.last_ok_at)} · state version {watch.state?.last_state_version ?? 0}
+            {" "}· own mints seen last run {watch.state?.last_run_own_mints ?? 0}
             {watch.state?.last_error && <span className="text-red-400"> · last error: {watch.state.last_error}</span>}
           </div>
           {watch.recent.length > 0 && (
