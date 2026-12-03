@@ -17,7 +17,7 @@ import { getDb, closeDb } from "../../db/connection";
 import { runMigrations } from "../../db/migrations/runner";
 import {
   buildStreamRequest, parseStreamPage, runWatchOnce, getWatchConfig, getMintWatchStatus,
-  splitGateLocalId, DEFAULT_WATCH_INTERVAL_S, makeWatchTick, watchWarnings, BLIND_GRACE_S,
+  splitGateLocalId, DEFAULT_WATCH_INTERVAL_S, makeWatchTick, watchWarnings, BLIND_GRACE_S, startMintWatch,
 } from "../mint-gate-watch";
 import { failureText } from "../nft-minter";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
@@ -504,6 +504,74 @@ describe("positive control: own gate mints seen, and a warning when the watcher 
     const result = await runWatchOnce(GATE, fakeGateway([streamPage([])]).fetchPage);
     assert.equal(result.blindWarning, null);
     assert.equal(watchState().unmatched_own_mints, 0);
+  });
+
+  it("N2: a mint first seen before the worker wrote tx_hash is in the \"own mints seen\" total once the queue row holds it", async () => {
+    await armGatePath();
+    getDb().prepare("INSERT INTO transactions (intent_hash, purpose, status) VALUES (?, 'general', 'committed')").run("txid_rdx1race");
+    await runWatchOnce(GATE, fakeGateway([streamPage([
+      streamTx(100, "txid_rdx1race", [gateMintEvent("first_grid_1", PLAYER, "first_grid")]),
+    ])]).fetchPage);
+    assert.equal(watchState().own_mints_seen, 0, "no queue row holds it yet");
+
+    queueRow("first_grid", { status: "minted", txHash: "txid_rdx1race", mintedAt: now() - 600 });
+    // The stream is past that transaction: the next run does not read it again.
+    await runWatchOnce(GATE, fakeGateway([streamPage([])]).fetchPage);
+    assert.equal(watchState().own_mints_seen, 1);
+    assert.equal(watchState().last_run_own_mints, 0, "not first seen in this run");
+
+    // A sighting whose hash no queue row holds stays out of the total.
+    getDb().prepare("INSERT INTO transactions (intent_hash, purpose, status) VALUES (?, 'general', 'committed')").run("txid_rdx1race2");
+    await runWatchOnce(GATE, fakeGateway([streamPage([
+      streamTx(101, "txid_rdx1race2", [gateMintEvent("big_grid_2", PLAYER, "big_grid")]),
+    ])]).fetchPage);
+    assert.equal(watchState().own_mints_seen, 1);
+  });
+
+  /** Let the run that startMintWatch fires (not awaited) finish. */
+  async function firstRunDone(calls: () => number, before: number) {
+    for (let i = 0; i < 200 && (calls() === 0 || watchState()?.last_run_at === before); i++) {
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+
+  it("N1: raw-badge mints made while the watcher was off do not raise a blind warning when it starts again", async () => {
+    // Gate live with the watcher on.
+    await armGatePath();
+    assert.notEqual(watchState().gate_path_since, null);
+    // Rollback to the raw badge with the watcher off: no run clears gate_path_since,
+    // and the worker mints through the raw badge.
+    queueRow("first_grid", { status: "minted", txHash: "txid_rdx1rawbadge1", mintedAt: now() - 900 });
+    queueRow("big_grid", { status: "minted", txHash: "txid_rdx1rawbadge2", mintedAt: now() - 600 });
+    getDb().prepare("UPDATE mint_gate_watch_state SET last_run_at = 1 WHERE gate = ?").run(GATE);
+
+    // Gate re-enabled, server restarted with the watcher on. The gate shows no new mints.
+    process.env.NFT_MINT_WATCH = "1";
+    mock.method(console, "log", () => {});
+    const fetched = mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(streamPage([]))));
+    const timer = startMintWatch();
+    assert.ok(timer);
+    clearInterval(timer);
+    await firstRunDone(() => fetched.mock.callCount(), 1);
+
+    const st = watchState();
+    assert.equal(st.last_error, null);
+    assert.notEqual(st.caught_up_at, null, "the run read to the end of the stream");
+    assert.equal(st.unmatched_own_mints, 0);
+    assert.equal(st.blind_warning, null);
+    assert.ok(!warns.mock.calls.some((c) => /WARN blind/.test(String(c.arguments[0]))));
+    assert.deepEqual(getMintWatchStatus().warnings, []);
+    assert.ok(st.gate_path_since >= now() - 5, "the gate path is counted from this start, not from before the rollback");
+  });
+
+  it("N1: starting the watcher does not throw when its state cannot be written", () => {
+    getDb().exec("DROP TABLE mint_gate_watch_state");
+    process.env.NFT_MINT_WATCH = "1";
+    mock.method(console, "log", () => {});
+    mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(streamPage([]))));
+    const timer = startMintWatch();
+    assert.ok(timer);
+    clearInterval(timer);
   });
 
   it("does not judge rows minted inside the grace window, before the gate path, or when the run did not reach the end", async () => {

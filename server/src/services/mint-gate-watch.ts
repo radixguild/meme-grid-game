@@ -30,7 +30,13 @@
  * the stream, warns ([mint-watch] WARN blind) when a queue row the server minted
  * through this gate before that run started was never seen. Rows minted before
  * the watcher first saw NFT_MINT_VIA_GATE on for this gate are not checked: they
- * went through the raw badge, not the gate.
+ * went through the raw badge, not the gate. "First saw" is counted again from
+ * each watcher start (startMintWatch): the mint path comes from the environment,
+ * which changes only with a restart, and the watcher may have been off while the
+ * worker minted through the raw badge (a rollback). So the check covers gate
+ * mints made since the watcher last started; a blind warning from before a
+ * restart is cleared by the first run that reads to the end of the stream and
+ * is raised again by the next gate mint that goes unseen.
  *
  * What it does not do: pause the gate (that needs the owner or pauser badge,
  * which this server must not hold), or tell an operator in real time. Someone
@@ -426,7 +432,13 @@ function updatePositiveControl(gate: string, startedAt: number, caughtUp: boolea
   db.prepare(`
     UPDATE mint_gate_watch_state
     SET last_run_own_mints = ?, unmatched_own_mints = ?, blind_warning = ?,
-        own_mints_seen = (SELECT COUNT(*) FROM mint_gate_own_seen WHERE gate = ? AND record = 'queue')
+        -- record is what held the hash when the watcher first saw it. A 'signer'
+        -- sighting whose tx_hash the worker wrote afterwards counts too.
+        own_mints_seen = (
+          SELECT COUNT(*) FROM mint_gate_own_seen s
+          WHERE s.gate = ?
+            AND (s.record = 'queue' OR EXISTS (SELECT 1 FROM nft_mint_queue q WHERE q.tx_hash = s.intent_hash))
+        )
     WHERE gate = ?
   `).run(ownThisRun, unmatched, warning, gate, gate);
   return warning;
@@ -612,6 +624,22 @@ export function makeWatchTick(gate: string, run: (gate: string) => Promise<unkno
   };
 }
 
+/**
+ * Forget when the worker was first seen minting through this gate. Called when
+ * the watcher starts: gate_path_since is only known to hold while a watcher
+ * process is running and seeing the path. Across a stop it may not (gate rolled
+ * back to the raw badge with the watcher off), and rows minted then would be
+ * reported as gate mints the watcher missed. The first run sets it again if
+ * the path is on. Never throws: this runs during server start.
+ */
+function resetGatePathSince(gate: string): void {
+  try {
+    getDb().prepare("UPDATE mint_gate_watch_state SET gate_path_since = NULL WHERE gate = ?").run(gate);
+  } catch (err: any) {
+    console.error(`[mint-watch] could not reset gate_path_since: ${String(err?.message ?? err).slice(0, 200)}`);
+  }
+}
+
 /** Start the watcher if NFT_MINT_WATCH is on. Returns the timer, or null. */
 export function startMintWatch(): NodeJS.Timeout | null {
   const config = getWatchConfig();
@@ -623,6 +651,7 @@ export function startMintWatch(): NodeJS.Timeout | null {
     console.error(`[mint-watch] not running: ${config.reason}`);
     return null;
   }
+  resetGatePathSince(config.gate);
   const tick = makeWatchTick(config.gate);
   console.log(`[mint-watch] started for ${config.gate} (every ${config.intervalMs / 1000}s)`);
   void tick();

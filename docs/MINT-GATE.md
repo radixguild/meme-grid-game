@@ -107,6 +107,9 @@ unwired gate does nothing, and the re-point can be pointed back at the raw badge
 minter badge out of the server account (step 5; it cannot be recalled), locking the collection's
 updater rules, and the gate's own `lock_owner` (test:
 `a_locked_owner_rule_cannot_be_reclaimed_but_the_collection_can_cut_the_gate_off`).
+If step 4 is reversed and the gate is wired again later, the watcher counts its "own mints"
+check from its own restart (see "Watcher" below), so raw-badge mints made in between do not show
+as a blind warning.
 
 **Checks before and during the rollout (owner ruling, 2 Dec 2026: no Stokenet rehearsal).**
 There is no Stokenet run of these steps. What stands in for one:
@@ -290,19 +293,29 @@ the mint worker does.
   control below: the parser skips those events without an error.
 - **Positive control ("own mints seen").** Every gate-mint transaction the watcher sees that the
   server submitted is stored (`mint_gate_own_seen`, migration 019); the ones a queue row holds as
-  `tx_hash` are counted as "own mints seen", per run and in total, in the admin status. After a
+  `tx_hash` are counted as "own mints seen", per run and in total, in the admin status (the total
+  also takes in a mint first seen as `unrecorded_mint` once the worker has written its `tx_hash`;
+  the per-run number does not). After a
   run that read the stream to its end, it lists queue rows the server minted through this gate
   before that run started (with 60 s of slack) that no run saw. If there are any, it logs
   `[mint-watch] WARN blind` and sets `blind_warning`, and the admin panel turns red. Rows minted
   before the watcher first saw `NFT_MINT_VIA_GATE` on for the same gate are not checked (they went
   through the raw badge); a server mint first seen as `unrecorded_mint` counts as seen. The check
   is time-based (`nft_mint_queue.minted_at`), because the queue stores no ledger state version.
+  "First saw" is counted again from each watcher start, because the mint path changes only with a
+  restart and the watcher may have been off in between: after a rollback to the raw badge and a
+  later return to the gate, the raw-badge mints made in between are not reported as missed. The
+  cost: gate mints made before a restart that no run had checked yet are not checked, and a blind
+  warning from before a restart clears at the first run that reads to the end of the stream; it
+  is raised again by the next gate mint that goes unseen. "Own mints seen" is not reset by a
+  restart.
 - **Admin panel red state.** The panel border is red when there are `unknown_mint` or
   `preclaimed_row` findings, when the last run failed, when no run has finished in 3 intervals,
   or when the blind warning is set (`warnings` in the status).
 - **Never rejects.** A run catches its own errors, including a failed database read of the saved
   state version and a failed write of `last_error`, and the scheduled tick catches anything left,
-  so a database fault cannot become an unhandled rejection that exits the server. The saved state
+  so a database fault in the watcher is caught and logged; it does not reach the process as an
+  unhandled rejection (tests: "runs never reject" in `mint-gate-watch.test.ts`). The saved state
   version stays where it was and the next interval tries again.
 - Not covered: a thief who controls the server box can write the records the watcher trusts;
   findings reach no one who is not reading the log or the admin page.
