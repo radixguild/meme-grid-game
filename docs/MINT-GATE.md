@@ -141,6 +141,13 @@ the code but is not part of this plan.
    Runbook (tooling: `server/src/services/deploy-mint-gate.ts`, helpers in
    `mint-gate-deploy.ts`; both dry-run by default):
 
+   The tool reads its settings from the shell and from this project's own `server/secrets.env`
+   and `server/.env`, which it loads before it works out the network and the signing account
+   (`server/src/services/deploy-env.ts`). A variable set in the shell wins over the same name in
+   the files, so the `GATE_*` inputs can be given on the command line. The dry run and
+   `--apply` print the network in their header line, and `--badges` prints the account it proved:
+   check them before going on.
+
    a. **Badges.** On the server box, `deploy-mint-gate.ts --badges` (with `GATE_OWNER_BADGE`,
       `GATE_BACKUP_ACCOUNT`) first proves that `BOT_PRIVATE_KEY` controls the configured account
       (`assertSignerCustody`; it stops if not), and that `GATE_OWNER_BADGE` exists and, on
