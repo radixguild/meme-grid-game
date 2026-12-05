@@ -50,14 +50,8 @@
  * be wired; step 4's runbook requires that check from the owner's machine.
  */
 
-import path from "path";
-import fs from "fs";
-import dotenv from "dotenv";
-
-// This project's own secrets only (see config/load-env.ts).
-for (const f of [path.join(__dirname, "../../secrets.env"), path.join(__dirname, "../../.env")]) {
-  if (fs.existsSync(f)) dotenv.config({ path: f, override: false });
-}
+// First: loads server/secrets.env and server/.env before ./signer is evaluated.
+import "./deploy-env";
 
 import {
   signAndSubmit, signAndSubmitWithBlobs, waitForCommit, getCommittedDetails,
