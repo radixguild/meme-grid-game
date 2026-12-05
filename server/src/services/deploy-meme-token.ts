@@ -44,21 +44,11 @@
  * Writes addresses to server/deploy-state.json under "memeTokenV2".
  */
 
+// First: loads server/secrets.env and server/.env before ./signer is evaluated.
+import "./deploy-env";
+
 import path from "path";
 import fs from "fs";
-import dotenv from "dotenv";
-
-// Load secrets — this project's own files ONLY, never another project's (see
-// config/load-env.ts). MEME GRID is standalone and must not read
-// /opt/<deploy-root>/** (another project's deploy root)
-// or ~/.secrets/**.
-for (const f of [
-  path.join(__dirname, "../../secrets.env"),
-  path.join(__dirname, "../../.env"),
-]) {
-  if (fs.existsSync(f)) dotenv.config({ path: f, override: false });
-}
-
 import {
   signAndSubmit, signAndSubmitWithBlobs, waitForCommit, getCommittedDetails,
   loadDeployState, saveDeployState, blobHash, rpdToManifestValue,
