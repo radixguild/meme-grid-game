@@ -16,9 +16,9 @@ const NETWORK_NAME = process.env.RADIX_NETWORK || "stokenet";
 const IS_MAINNET = NETWORK_NAME === "mainnet";
 const NETWORK = IS_MAINNET ? NetworkId.Mainnet : NetworkId.Stokenet;
 
-const GATEWAY_URL = IS_MAINNET
+const GATEWAY_URL = process.env.RADIX_GATEWAY_URL || (IS_MAINNET
   ? "https://mainnet.radixdlt.com"
-  : "https://stokenet.radixdlt.com";
+  : "https://stokenet.radixdlt.com");
 
 const DASHBOARD_URL = IS_MAINNET
   ? "https://dashboard.radixdlt.com"

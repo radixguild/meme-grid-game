@@ -1,6 +1,6 @@
 // Radix Gateway API client for transaction verification and balance queries
-
-const GATEWAY_URL = process.env.GATEWAY_URL || "https://mainnet.radixdlt.com";
+// RADIX_GATEWAY_URL re-points every server Gateway call; GATEWAY_URL is the older name (docs/CONFIG.md).
+const GATEWAY_URL = process.env.RADIX_GATEWAY_URL || process.env.GATEWAY_URL || "https://mainnet.radixdlt.com";
 
 interface GatewayResponse {
   ok: boolean;
