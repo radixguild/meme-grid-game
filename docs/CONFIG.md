@@ -69,7 +69,7 @@ reads none of them. The server code deliberately does not read `NEXT_PUBLIC_NETW
 | `NODE_TEST_CONTEXT` | `server/src/config/load-env.ts:78,120` | do not set | — | public | — |
 | `DB_PATH` | `server/src/db/connection.ts:10` | optional | `data/meme-grid.db` under the working directory | public | root |
 | `CORS_ORIGINS` | `server/src/app.ts:24-26` | optional | `http://localhost:3005` | public | root, server |
-| `GATEWAY_URL` | `server/src/services/gateway.ts:3` | optional | the public Radix mainnet Gateway URL | public | root |
+| `GATEWAY_URL` | `server/src/services/gateway.ts:3` | optional | the public Radix mainnet Gateway URL. Older name, read only when `RADIX_GATEWAY_URL` is unset | public | root |
 | `APPLICATION_NAME` | `server/src/auth/rola.ts:36`, `config/sentry.ts:97` | optional | `MEME GRID` (rola.ts) | public | server |
 
 `NODE_TEST_CONTEXT` is a marker that Node's test runner sets. It is not a setting. If it is
@@ -93,7 +93,7 @@ present without `NODE_ENV=production`, the server skips `.env` and `secrets.env`
 | `RADIX_MAINNET_DAPP_DEF` | `server/src/auth/rola.ts:33`; group check `config/env.ts:40-43`; required by both deploy scripts on mainnet (`services/deploy-nfts.ts:40-54`, `services/deploy-meme-token.ts:77-91`) | group | none | public | server |
 | `RADIX_STOKENET_DAPP_DEF` | `server/src/auth/rola.ts:34`; deploy scripts off mainnet | group (other networks) | none | public | server |
 | `ROLA_ALLOWED_ORIGINS` | `server/src/auth/rola.ts:41` | group | empty | public | server |
-| `RADIX_GATEWAY_URL` | `server/src/auth/rola.ts:27-30` | optional | the public Radix mainnet or stokenet Gateway URL, by network | public | server |
+| `RADIX_GATEWAY_URL` | `server/src/auth/rola.ts:27-30`, `services/signer.ts:19-21`, `services/gateway.ts:3` | optional | the public Radix mainnet or stokenet Gateway URL, by network (`gateway.ts`: mainnet, or `GATEWAY_URL`). One setting re-points every server-side Gateway call: sign-in, signing and minting, balance reads. The browser wallet toolkit picks its own Gateway by network and does not read it | public | server |
 | `ROLA_AUTH_MODE` | `server/src/middleware/require-auth.ts:59-63` | optional | `legacy`. Accepted values: `required`, `optional`, `legacy`, `required-for-wallets`. Anything else falls back to `legacy` | public | server |
 
 ### NFT minting (feature group "NFT mint worker")
