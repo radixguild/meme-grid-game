@@ -29,29 +29,22 @@ deployed commit and `docs/PROJECT-STATE.md`, and was not re-read on 2026-11-06. 
 in "Deployed build"; nothing else was re-read), and for code changes on `main` that are not
 yet deployed (marked "not yet deployed" below)._
 
+_Edited 28 Dec 2026 to record the deploys of `dc9f0e7` and `8748eaa` ("Deployed build" and the
+Content-Security-Policy entry); nothing else was re-read._
+
 ## Right now *(as of 2026-11-15, except where a line gives a different date)*
 
-- **Deployed build.** The live site runs `main` at commit `22dd1dc` (PR #35: the faucet answers
-  say plainly that the server sends no faucet XRD). It was deployed on 2026-11-26 (server
-  restarted at about 04:20 UTC). The deploy also carried PR #15 and PR #29 (the #13 review
-  follow-ups in the next entry, and dependency updates including `better-sqlite3` 11.10.0 →
-  13.0.3, which needs Node 22 or later) and the docs- and CI-only PRs #16–#19, #33 and #34. No
-  migration was in the range. Read back by the owner that day: the server tests on the host
-  passed (463 passed, 0 failed, 2 skipped); after the restart the signer's custody check passed,
-  no migration was applied, the public health endpoint reported 43 player rows and 16 boards, no
-  guest id was on the public leaderboard, `GET /api/vault/nfts` returned
-  `treasury_address: null`, and `GET /api/token/info` reported `vault_component: null` and
-  `phase: 1`; both processes were still up with no new restart about three hours later. At the
-  time of that deploy nothing on `main` was waiting to be deployed. The previous deploy was
-  `d1aae0d` (PR #13) on 2026-11-13 at about 06:18 UTC.
-- **Merged to `main` since the 2026-11-26 deploy, not yet deployed** *(as of 2026-11-29; no
-  deploy after 2026-11-26 is on record)*. App code and its dependencies: PR #43 (the Next.js
-  app's Content-Security-Policy is enforced; see "Switched off or not built"), #39 (a lint fix
-  in `src/hooks/useAuth.tsx`; the PR states no behaviour change), #40 (web dependency updates:
-  `next` 16.4.5 → 16.4.6, `tailwind-merge` 3.7.0 → 3.7.1, and the development dependency
-  `eslint-config-next` 16.3.8 → 16.4.6) and #21 (`dotenv` 17.4.2 → 18.0.10 in `server/`).
-  Docs and CI only: #36 (this page), #37 and #38 (Dependabot configuration), #41 (leak gate),
-  #44 and #45 (secret scan), #42 (`SECURITY.md`) and #47 (`docs/DEPLOY.md`).
+- **Deployed build.** The live site runs `main` at commit `8748eaa` (PR #70), deployed on
+  2026-12-28 (UTC). PR #70 adds an admin task roll grant, a record of coins sent by hand, the
+  level bonus on achievement XP and validation of the coin reward settings; migration 020 was
+  applied. Read back that day: the server tests on the host passed (556 passed, 0 failed,
+  2 skipped); after the restart the signer's custody check passed; both processes were online;
+  the public health endpoint reported 54 player rows and 16 boards; `/` and `/play` answered 200;
+  the pending-rewards admin route answered 401 without a token. Not tried: wallet sign-in, the
+  play page in a browser, and the new admin routes with a token. No later read has been taken.
+- **The deploy before that** was `dc9f0e7` on 2026-12-09 (UTC), over `22dd1dc` (2026-11-26):
+  the mint-gate path and its watcher (both switched off on that day), migrations 018 and 019,
+  the enforcing Content-Security-Policy (#43) and dependency updates.
 - **Deployed 2026-11-26: the #13 review follow-ups.** Three changes, each with tests in
   `server/`. (1) `GET /api/vault/nfts` runs one holdings check at a time (concurrent requests
   share it), starts no new check for 30 seconds after one fails, and each call through the
@@ -163,16 +156,9 @@ yet deployed (marked "not yet deployed" below)._
   (`docs/GAME-MODEL-STRATEGY.md`). The feed that would credit Guild activity is designed, not
   built; nothing in this repository reads Guild data. The game has its own dApp definition, its
   own on-chain entities and its own signing key.
-- **An enforcing Content-Security-Policy on the live Next.js app: on `main`, not yet deployed**
-  *(as of 2026-11-29)*. The API sends an enforcing policy. On `main`, since PR #43 (merged
-  2026-11-27), `next.config.ts` sends the app's policy as `Content-Security-Policy`, and
-  `src/__tests__/security-headers.test.ts` pins that header and fails if a
-  `Content-Security-Policy-Report-Only` copy comes back. The last recorded deploy is `22dd1dc`
-  on 2026-11-26 (see "Deployed build"); that commit is from before #43, and its `next.config.ts`
-  sends the policy as `Content-Security-Policy-Report-Only`, which blocks nothing. Last read
-  back on the live site on 2026-11-06: the public `/` answered 200 with the report-only header, and
-  `POST /api/csp-report` answered 204. A local sweep on 2026-11-06 (production build, home page
-  and the opened Connect popover) logged no violations.
+- **An enforcing Content-Security-Policy on the live Next.js app: deployed.** The API sends an
+  enforcing policy, and since the 2026-12-09 deploy so does the app (PR #43). The public `/` was
+  read on 2026-12-28 and answered with a `Content-Security-Policy` header.
 - **The gift rails** (`/gift`). No destination is configured, so the page is a 404 by design.
 - **The XRD faucet sends nothing.** `POST /api/faucet/:address/claim` records a `pending` claim
   and moves no XRD; sending is not built: no code calls the XRD send builder or marks a claim

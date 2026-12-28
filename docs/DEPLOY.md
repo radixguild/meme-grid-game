@@ -15,17 +15,8 @@
 The record of the 2026-11-26 deploy, and of the earlier ones (2026-11-13 and 2026-11-06), is in
 [`STATE.md`](../STATE.md).
 
-**Main is ahead of the live site.** The last recorded deploy is `22dd1dc` (2026-11-26), and
-`main` has moved on since (`git log 22dd1dc..origin/main`; `STATE.md` lists the PRs as of
-2026-11-29). The range includes #43, which made the app's `Content-Security-Policy` header
-enforcing instead of report-only. The build deployed on 2026-11-26 is from before #43 and sends
-`Content-Security-Policy-Report-Only` (`next.config.ts` at `22dd1dc`); the last read of that
-header on the live site on record is `STATE.md`'s (2026-11-06). So the next deploy is the
-first with the enforcing CSP: check the header in section 6, and sign in with a wallet in a
-browser before you call the deploy done. The range also changes dependencies in both folders
-(for example `next` in the root, `dotenv` 18 in `server/`), so take the `node_modules` copies in
-section 1. `dotenv` 18 prints its "injected env" summary line (a count and a file name) to
-stderr, so expect it in the server's error log.
+The last recorded deploy is `8748eaa` (2026-12-28); [`STATE.md`](../STATE.md), "Deployed
+build", says what was and was not checked.
 
 This page covers deploying the game's two processes, the Next.js app and the Express API, from
 this repository, and rolling back to the previous build. It uses only what this repository
