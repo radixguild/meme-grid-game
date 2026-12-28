@@ -23,7 +23,10 @@ function setupSchema() {
   db.exec("DROP TABLE IF EXISTS achievements");
   db.exec("DROP TABLE IF EXISTS xp_credits");
   db.exec("DROP TABLE IF EXISTS players");
-  db.exec(`CREATE TABLE players (radix_address TEXT PRIMARY KEY, xp INTEGER DEFAULT 0, level INTEGER DEFAULT 1);`);
+  db.exec(`CREATE TABLE players (radix_address TEXT PRIMARY KEY, xp INTEGER DEFAULT 0, level INTEGER DEFAULT 1, meme_balance INTEGER DEFAULT 0, total_meme_deposited INTEGER DEFAULT 0);`);
+  // Achievement XP can cross a level, which pays ROLLS through the ledger.
+  db.exec("DROP TABLE IF EXISTS roll_credits");
+  db.exec(`CREATE TABLE roll_credits (radix_address TEXT, amount INTEGER, source TEXT, source_ref TEXT, note TEXT);`);
   db.exec(`
     CREATE TABLE xp_credits (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

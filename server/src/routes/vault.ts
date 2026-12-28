@@ -43,6 +43,8 @@ router.get("/vault/rewards/:address", validateAddress, (req, res) => {
 
   const totalEarned = rewards.reduce((sum: number, r: any) => sum + r.amount, 0);
   const totalPending = pending.reduce((sum: number, r: any) => sum + r.amount, 0);
+  const sumOf = (status: string) =>
+    rewards.reduce((sum: number, r: any) => (r.status === status ? sum + r.amount : sum), 0);
 
   res.json({
     ok: true,
@@ -51,7 +53,8 @@ router.get("/vault/rewards/:address", validateAddress, (req, res) => {
     summary: {
       total_earned: Math.round(totalEarned * 100) / 100,
       total_pending: Math.round(totalPending * 100) / 100,
-      total_claimed: Math.round((totalEarned - totalPending) * 100) / 100,
+      total_claimed: Math.round(sumOf("claimed") * 100) / 100,
+      total_sent: Math.round(sumOf("distributed") * 100) / 100,
     },
   });
 });
@@ -162,13 +165,12 @@ router.post("/vault/claim/:address", validateAddress, requireAuth({ mode: "requi
       return;
     }
 
-    // TODO Phase 2: Queue on-chain token transfer for each claimed reward
-    // For now, rewards are marked "claimed" in the DB — on-chain distribution
-    // happens when the token projects deposit real tokens to the server wallet.
-
+    // Nothing is sent here: the operator sends coins by hand and records it with
+    // POST /api/admin/rewards/sent.
     res.json({
       ok: true,
-      message: `Claimed ${result.claimed} rewards`,
+      message: `Claim recorded for ${result.claimed} rewards. No coins have been sent yet; they are sent by hand.`,
+      sent: false,
       claimed: result.claimed,
       summary: result.summary,
     });

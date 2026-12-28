@@ -7,6 +7,8 @@ import {
 } from "../../game/nfts";
 import { queueNftMint } from "../../services/nft-minter";
 import { creditXp } from "./xp-credits";
+import { getPlayer, payLevelUpBonus } from "./players";
+import { getLevel } from "../../game/levels";
 
 export interface Achievement {
   id: number;
@@ -118,6 +120,8 @@ export function checkAndAwardAchievements(
     board_score: stats.board_score,
   };
 
+  const levelBefore = getLevel(getPlayer(address)?.xp ?? 0).level;
+
   for (const nft of NFT_CATALOG) {
     if (hasAchievement(address, nft.key)) continue;
 
@@ -158,6 +162,9 @@ export function checkAndAwardAchievements(
       awarded.push(nft);
     }
   }
+
+  // Achievement XP can cross a level; the roll path never sees that crossing.
+  payLevelUpBonus(address, levelBefore, getLevel(getPlayer(address)?.xp ?? 0).level);
 
   return awarded;
 }

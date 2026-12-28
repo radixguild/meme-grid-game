@@ -283,7 +283,7 @@ export function getPendingRewards(address: string) {
 export function getRewardHistory(address: string, limit = 50) {
   const db = getDb();
   return db.prepare(`
-    SELECT id, token_name, amount, trigger_type, trigger_detail, status, created_at, claimed_at
+    SELECT id, token_name, amount, trigger_type, trigger_detail, status, created_at, claimed_at, sent_at, tx_id
     FROM reward_history
     WHERE radix_address = ?
     ORDER BY created_at DESC
