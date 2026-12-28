@@ -3,7 +3,7 @@ import { validateAddress, parseLimit } from "../middleware/validate";
 import { adminAuth } from "../middleware/admin-auth";
 import { requireAuth } from "../middleware/require-auth";
 import { getDb } from "../db/connection";
-import { getPendingRewards, getRewardHistory, distributeTournamentPrizes } from "../game/rewards";
+import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone, isDropConfig } from "../game/rewards";
 import { getAccountHoldings } from "../services/gateway";
 import { filterAllowedPrizeCollections } from "../services/prize-allowlist";
 import { refuseIfSigner, refuseIfHoldsCustodyBadge, type TreasuryRefusal } from "../services/treasury-guard";
@@ -43,6 +43,8 @@ router.get("/vault/rewards/:address", validateAddress, (req, res) => {
 
   const totalEarned = rewards.reduce((sum: number, r: any) => sum + r.amount, 0);
   const totalPending = pending.reduce((sum: number, r: any) => sum + r.amount, 0);
+  const sumOf = (status: string) =>
+    rewards.reduce((sum: number, r: any) => (r.status === status ? sum + r.amount : sum), 0);
 
   res.json({
     ok: true,
@@ -51,7 +53,8 @@ router.get("/vault/rewards/:address", validateAddress, (req, res) => {
     summary: {
       total_earned: Math.round(totalEarned * 100) / 100,
       total_pending: Math.round(totalPending * 100) / 100,
-      total_claimed: Math.round((totalEarned - totalPending) * 100) / 100,
+      total_claimed: Math.round(sumOf("claimed") * 100) / 100,
+      total_sent: Math.round(sumOf("distributed") * 100) / 100,
     },
   });
 });
@@ -95,7 +98,37 @@ router.post("/vault/setup", adminAuth, (req, res) => {
     return;
   }
 
+  if (
+    milestone_config !== undefined && milestone_config !== null &&
+    !(Array.isArray(milestone_config) && milestone_config.length > 0 && milestone_config.every(isMilestone))
+  ) {
+    res.status(400).json({
+      ok: false,
+      error: "milestone_config must be a non-empty array of {boards: positive integer, amount: positive number}",
+    });
+    return;
+  }
+
   const db = getDb();
+
+  // Check what the row will hold: an omitted field keeps its stored value.
+  const stored = db
+    .prepare("SELECT drop_chance, drop_min, drop_max FROM reward_config WHERE token_name = ? AND trigger_type = ?")
+    .get(token_name, trigger_type) as { drop_chance: unknown; drop_min: unknown; drop_max: unknown } | undefined;
+  if (
+    !isDropConfig(
+      drop_chance ?? stored?.drop_chance ?? 0.15,
+      drop_min ?? stored?.drop_min ?? 1,
+      drop_max ?? stored?.drop_max ?? 10
+    )
+  ) {
+    res.status(400).json({
+      ok: false,
+      error: "drop_chance must be a number from 0 to 1, and drop_min and drop_max positive numbers with drop_min <= drop_max",
+    });
+    return;
+  }
+
   db.prepare(`
     INSERT INTO reward_config (token_name, trigger_type, drop_chance, drop_min, drop_max, milestone_config, tournament_pool_pct, tournament_splits)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -162,13 +195,12 @@ router.post("/vault/claim/:address", validateAddress, requireAuth({ mode: "requi
       return;
     }
 
-    // TODO Phase 2: Queue on-chain token transfer for each claimed reward
-    // For now, rewards are marked "claimed" in the DB — on-chain distribution
-    // happens when the token projects deposit real tokens to the server wallet.
-
+    // Nothing is sent here: the operator sends coins by hand and records it with
+    // POST /api/admin/rewards/sent.
     res.json({
       ok: true,
-      message: `Claimed ${result.claimed} rewards`,
+      message: `Claim recorded for ${result.claimed} rewards. No coins have been sent yet; they are sent by hand.`,
+      sent: false,
       claimed: result.claimed,
       summary: result.summary,
     });

@@ -1,5 +1,5 @@
 import { getDb } from "../connection";
-import { getLevel, getNextLevelXp } from "../../game/levels";
+import { LEVELS, getLevel, getNextLevelXp } from "../../game/levels";
 import { creditXp } from "./xp-credits";
 import { creditRolls } from "./roll-credits";
 
@@ -37,6 +37,41 @@ export function getOrCreatePlayer(address: string): Player {
   return getPlayer(address)!;
 }
 
+// Level up bonus: ROLLS for each level reached. XP can arrive from a roll or
+// from an achievement unlock, so both paths call payLevelUpBonus.
+const LEVEL_UP_MEME: Record<number, number> = {
+  2: 25,   // Lurker
+  3: 50,   // Degen
+  4: 100,  // Diamond Hands
+  5: 150,  // Whale
+  6: 200,  // Chad
+  7: 300,  // Gigabrain
+  8: 400,  // Based
+  9: 500,  // Sigma
+  10: 1000, // Meme Lord
+};
+
+/**
+ * Pay every level above `fromLevel` up to `toLevel`; one XP award can cross
+ * several. `sourceRef` is the level, so the ledger's unique index pays each
+ * level once per player, permanently. creditRolls opens a savepoint inside
+ * whichever transaction the caller already holds.
+ */
+export function payLevelUpBonus(address: string, fromLevel: number, toLevel: number): void {
+  for (let level = fromLevel + 1; level <= toLevel; level++) {
+    const amount = LEVEL_UP_MEME[level];
+    if (!amount) continue;
+    const name = LEVELS.find((l) => l.level === level)?.name;
+    creditRolls({
+      address,
+      amount,
+      source: "level_up",
+      sourceRef: `level:${level}`,
+      note: `Reached level ${level} (${name})`,
+    });
+  }
+}
+
 export function updatePlayerAfterRoll(
   address: string,
   xpGained: number,
@@ -60,35 +95,6 @@ export function updatePlayerAfterRoll(
     }
   }
 
-  // Level up bonus: earn ROLLS on each level up.
-  //
-  // This is the only free-to-play ROLLS faucet left after streaks were zeroed —
-  // 2,725 across levels 2-10 — so it goes through the ledger like every other
-  // grant. It used to be folded into the balance UPDATE below as a bare
-  // `meme_balance - ? + ?`, which meant it appeared in no ledger, could not be
-  // audited or attributed, and had no idempotency guard: nothing but the level
-  // comparison stopped a level from paying twice.
-  //
-  // `sourceRef` is the level itself, so the (address, source, source_ref) unique
-  // index makes each level payable exactly once per player, permanently — even if
-  // a level is somehow re-crossed after an XP correction or a replayed request.
-  const LEVEL_UP_MEME: Record<number, number> = {
-    2: 25,   // Lurker
-    3: 50,   // Degen
-    4: 100,  // Diamond Hands
-    5: 150,  // Whale
-    6: 200,  // Chad
-    7: 300,  // Gigabrain
-    8: 400,  // Based
-    9: 500,  // Sigma
-    10: 1000, // Meme Lord
-  };
-
-  let levelUpBonus = 0;
-  if (newLevel.level > oldLevel.level) {
-    levelUpBonus = LEVEL_UP_MEME[newLevel.level] || 0;
-  }
-
   db.prepare(`
     UPDATE players SET
       meme_balance = meme_balance - ?,
@@ -99,17 +105,8 @@ export function updatePlayerAfterRoll(
   `).run(memeSpent, memeSpent, address);
 
   // After the debit, so a level-up paid on the roll that spent the last ROLL
-  // still lands. creditRolls opens a savepoint inside whichever transaction the
-  // caller already holds; every call site here is inside one.
-  if (levelUpBonus > 0) {
-    creditRolls({
-      address,
-      amount: levelUpBonus,
-      source: "level_up",
-      sourceRef: `level:${newLevel.level}`,
-      note: `Reached level ${newLevel.level} (${newLevel.name})`,
-    });
-  }
+  // still lands.
+  payLevelUpBonus(address, oldLevel.level, newLevel.level);
 
   return getPlayer(address)!;
 }

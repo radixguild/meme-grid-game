@@ -318,7 +318,7 @@ export default function PlayPage() {
             className="px-8 py-3 rounded-xl font-bold bg-gradient-to-r from-green-600 to-cyan-600 hover:from-green-500 hover:to-cyan-500 text-white shadow-lg shadow-green-500/20 transition-all disabled:opacity-40 disabled:cursor-not-allowed">
             {loading ? "Creating..." : dailyRequested ? `Start Daily Challenge (${BOARD_COST_LABEL})` : `New Board (${BOARD_COST_LABEL})`}
           </button>
-          {!canAffordBoard && <p className="text-xs text-red-400 mt-2">Not enough ROLLS. <a href="/shop" className="underline">Buy more</a></p>}
+          {!canAffordBoard && <p className="text-xs text-red-400 mt-2">Not enough ROLLS.</p>}
         </div>
       )}
 
@@ -377,15 +377,14 @@ export default function PlayPage() {
                 }
               }}
             />
-            {/* The pre-board screen says "Not enough ROLLS — Buy more"; mid-board
+            {/* The pre-board screen says "Not enough ROLLS"; mid-board
                 the identical condition only greyed the dice out and said nothing,
                 leaving the unrefunded Abandon link as the sole visible exit. */}
             {!canRoll && board.extra_turns === 0 && (
               <div role="status" className="rounded-lg border border-amber-600/40 bg-amber-950/30 p-3 text-center text-sm text-amber-300">
-                Out of ROLLS — your board is saved and waiting.{" "}
-                <a href="/shop" className="underline hover:text-amber-100">Get more ROLLS</a>
+                Out of ROLLS — your board is saved and waiting.
                 <span className="mt-1 block text-xs text-amber-400/70">
-                  Levelling up and completing a board both pay ROLLS back.
+                  Reaching a new level pays bonus ROLLS.
                 </span>
               </div>
             )}

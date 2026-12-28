@@ -2,6 +2,8 @@ import { Router } from "express";
 import { getDb } from "../db/connection";
 import { getTotalPlayers, getTotalBoards } from "../db/queries/leaderboard";
 import { adminAuth } from "../middleware/admin-auth";
+import { validateAddress } from "../middleware/validate";
+import { grantTaskRolls, listOwedRewards, markRewardsSent } from "../db/queries/admin-rewards";
 import { getNetwork } from "../config/env";
 import { getMintWatchStatus } from "../services/mint-gate-watch";
 
@@ -76,6 +78,39 @@ router.get("/admin/stats", adminAuth, (_req, res) => {
     // Mint-gate watcher findings (services/mint-gate-watch.ts); mode "off" until NFT_MINT_WATCH is set.
     mint_watch: getMintWatchStatus(),
   });
+});
+
+// POST /api/admin/players/:address/rolls — body {rolls, task_ref}
+router.post("/admin/players/:address/rolls", adminAuth, validateAddress, (req, res) => {
+  const { address } = req.params;
+  const { rolls, task_ref } = req.body ?? {};
+  if (typeof task_ref !== "string" || !/^[A-Za-z0-9][A-Za-z0-9:._/#-]{0,99}$/.test(task_ref)) {
+    res.status(400).json({ ok: false, error: "task_ref required: 1-100 of letters, digits and : . _ / # -" });
+    return;
+  }
+  const result = grantTaskRolls(address, rolls, task_ref);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// GET /api/admin/rewards/pending — coin rewards not yet sent, per player
+router.get("/admin/rewards/pending", adminAuth, (_req, res) => {
+  res.json({ ok: true, players: listOwedRewards() });
+});
+
+// POST /api/admin/rewards/sent — body {ids, tx_id}. Records a send the operator
+// already made by hand; it sends nothing and does not check the chain.
+router.post("/admin/rewards/sent", adminAuth, (req, res) => {
+  const { ids, tx_id } = req.body ?? {};
+  if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) {
+    res.status(400).json({ ok: false, error: "ids must be a non-empty array of reward ids" });
+    return;
+  }
+  if (typeof tx_id !== "string" || !/^txid_(rdx|tdx_2_)1[a-z0-9]{20,90}$/.test(tx_id)) {
+    res.status(400).json({ ok: false, error: "tx_id must be a Radix transaction id (txid_…)" });
+    return;
+  }
+  const result = markRewardsSent(ids, tx_id);
+  res.status(result.ok ? 200 : 409).json(result);
 });
 
 export default router;
