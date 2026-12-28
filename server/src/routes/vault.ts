@@ -3,7 +3,7 @@ import { validateAddress, parseLimit } from "../middleware/validate";
 import { adminAuth } from "../middleware/admin-auth";
 import { requireAuth } from "../middleware/require-auth";
 import { getDb } from "../db/connection";
-import { getPendingRewards, getRewardHistory, distributeTournamentPrizes } from "../game/rewards";
+import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone } from "../game/rewards";
 import { getAccountHoldings } from "../services/gateway";
 import { filterAllowedPrizeCollections } from "../services/prize-allowlist";
 import { refuseIfSigner, refuseIfHoldsCustodyBadge, type TreasuryRefusal } from "../services/treasury-guard";
@@ -95,6 +95,17 @@ router.post("/vault/setup", adminAuth, (req, res) => {
   const validTriggers = ["lucky_drop", "milestone", "tournament"];
   if (!validTriggers.includes(trigger_type)) {
     res.status(400).json({ ok: false, error: `trigger_type must be one of: ${validTriggers.join(", ")}` });
+    return;
+  }
+
+  if (
+    milestone_config !== undefined && milestone_config !== null &&
+    !(Array.isArray(milestone_config) && milestone_config.length > 0 && milestone_config.every(isMilestone))
+  ) {
+    res.status(400).json({
+      ok: false,
+      error: "milestone_config must be a non-empty array of {boards: positive integer, amount: positive number}",
+    });
     return;
   }
 

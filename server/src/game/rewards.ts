@@ -35,6 +35,42 @@ const DEFAULT_MILESTONES = [
   { boards: 1000, amount: 500 },
 ];
 
+/** Coins are sent by hand to a wallet, so a guest accrues nothing: it could
+ *  never be sent, and would still be deducted from the vault. */
+function canReceiveCoins(address: string): boolean {
+  return address.startsWith("account_");
+}
+
+export interface Milestone {
+  boards: number;
+  amount: number;
+}
+
+export function isMilestone(m: unknown): m is Milestone {
+  const { boards, amount } = (m ?? {}) as Partial<Milestone>;
+  return (
+    Number.isInteger(boards) && (boards as number) > 0 &&
+    typeof amount === "number" && Number.isFinite(amount) && amount > 0
+  );
+}
+
+/** Stored config → usable milestones. This runs inside the player's finishing
+ *  roll, so a bad row is logged and skipped, never thrown. */
+function parseMilestones(tokenName: string, stored: string | null): Milestone[] {
+  if (!stored) return DEFAULT_MILESTONES;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored);
+  } catch {
+    parsed = null;
+  }
+  const valid = Array.isArray(parsed) ? parsed.filter(isMilestone) : [];
+  if (!Array.isArray(parsed) || valid.length !== parsed.length) {
+    console.warn(`[rewards] skipping invalid milestone_config entries for ${tokenName}`);
+  }
+  return valid;
+}
+
 /**
  * Settle a board's lucky drops, at COMPLETION, one roll per cell that was completed.
  *
@@ -73,7 +109,7 @@ export function settleBoardCompletion(
  * Returns array of drops (usually 0 or 1).
  */
 export function rollLuckyDrop(address: string, boardId: number): RewardDrop[] {
-  if (!rewardsEnabled()) return [];
+  if (!rewardsEnabled() || !canReceiveCoins(address)) return [];
   const db = getDb();
   const drops: RewardDrop[] = [];
 
@@ -129,7 +165,7 @@ export function rollLuckyDrop(address: string, boardId: number): RewardDrop[] {
  * Checks player's total_boards against configured milestones.
  */
 export function checkMilestoneRewards(address: string, totalBoards: number, boardId: number): RewardDrop[] {
-  if (!rewardsEnabled()) return [];
+  if (!rewardsEnabled() || !canReceiveCoins(address)) return [];
   const db = getDb();
   const drops: RewardDrop[] = [];
 
@@ -143,11 +179,8 @@ export function checkMilestoneRewards(address: string, totalBoards: number, boar
   `).all() as any[];
 
   for (const config of configs) {
-    const milestones = config.milestone_config
-      ? JSON.parse(config.milestone_config)
-      : DEFAULT_MILESTONES;
-
-    const milestone = milestones.find((m: any) => m.boards === totalBoards);
+    const milestones = parseMilestones(config.token_name, config.milestone_config);
+    const milestone = milestones.find((m) => m.boards === totalBoards);
     if (!milestone) continue;
 
     const amount = Math.min(milestone.amount, config.remaining);
@@ -204,7 +237,7 @@ export function calculateTournamentPrizes(): Array<{ address: string; token_name
   const topPlayers = db.prepare(`
     SELECT radix_address, SUM(xp_earned) as weekly_xp
     FROM rolls
-    WHERE created_at > ?
+    WHERE created_at > ? AND radix_address LIKE 'account!_%' ESCAPE '!'
     GROUP BY radix_address
     ORDER BY weekly_xp DESC
     LIMIT 3
