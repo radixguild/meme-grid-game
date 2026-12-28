@@ -3,7 +3,7 @@ import { validateAddress, parseLimit } from "../middleware/validate";
 import { adminAuth } from "../middleware/admin-auth";
 import { requireAuth } from "../middleware/require-auth";
 import { getDb } from "../db/connection";
-import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone } from "../game/rewards";
+import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone, isDropConfig } from "../game/rewards";
 import { getAccountHoldings } from "../services/gateway";
 import { filterAllowedPrizeCollections } from "../services/prize-allowlist";
 import { refuseIfSigner, refuseIfHoldsCustodyBadge, type TreasuryRefusal } from "../services/treasury-guard";
@@ -110,6 +110,25 @@ router.post("/vault/setup", adminAuth, (req, res) => {
   }
 
   const db = getDb();
+
+  // Check what the row will hold: an omitted field keeps its stored value.
+  const stored = db
+    .prepare("SELECT drop_chance, drop_min, drop_max FROM reward_config WHERE token_name = ? AND trigger_type = ?")
+    .get(token_name, trigger_type) as { drop_chance: unknown; drop_min: unknown; drop_max: unknown } | undefined;
+  if (
+    !isDropConfig(
+      drop_chance ?? stored?.drop_chance ?? 0.15,
+      drop_min ?? stored?.drop_min ?? 1,
+      drop_max ?? stored?.drop_max ?? 10
+    )
+  ) {
+    res.status(400).json({
+      ok: false,
+      error: "drop_chance must be a number from 0 to 1, and drop_min and drop_max positive numbers with drop_min <= drop_max",
+    });
+    return;
+  }
+
   db.prepare(`
     INSERT INTO reward_config (token_name, trigger_type, drop_chance, drop_min, drop_max, milestone_config, tournament_pool_pct, tournament_splits)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)

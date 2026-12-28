@@ -71,6 +71,12 @@ function parseMilestones(tokenName: string, stored: string | null): Milestone[] 
   return valid;
 }
 
+/** Chance in 0..1, and 0 < min <= max, all finite numbers. */
+export function isDropConfig(chance: unknown, min: unknown, max: unknown): boolean {
+  const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+  return finite(chance) && finite(min) && finite(max) && chance >= 0 && chance <= 1 && min > 0 && min <= max;
+}
+
 /**
  * Settle a board's lucky drops, at COMPLETION, one roll per cell that was completed.
  *
@@ -124,10 +130,16 @@ export function rollLuckyDrop(address: string, boardId: number): RewardDrop[] {
 
   for (const config of configs) {
     const chance = config.drop_chance ?? 0.15;
+    const min = config.drop_min ?? 1;
+    const configuredMax = config.drop_max ?? 10;
+    // This runs inside the player's finishing move: log and skip, never throw.
+    if (!isDropConfig(chance, min, configuredMax)) {
+      console.warn(`[rewards] skipping invalid lucky_drop config for ${config.token_name}`);
+      continue;
+    }
     if (!rollChance(chance)) continue;
 
-    const min = config.drop_min ?? 1;
-    const max = Math.min(config.drop_max ?? 10, config.remaining);
+    const max = Math.min(configuredMax, config.remaining);
     if (max < min) continue;
 
     // Whole cents in [min, max], drawn uniformly. Rounded INWARD (ceil the floor,
