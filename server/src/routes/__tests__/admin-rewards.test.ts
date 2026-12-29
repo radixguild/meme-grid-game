@@ -5,6 +5,7 @@ process.env.ADMIN_TOKEN = "test-admin-token";
 import { describe, it, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import http from "node:http";
 import type { createApp as CreateApp } from "../../app";
 import { getDb, closeDb } from "../../db/connection";
 import { runMigrations } from "../../db/migrations/runner";
@@ -13,12 +14,43 @@ import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
 const ADDR = MAINNET_ACCOUNTS[0];
 const OTHER = MAINNET_ACCOUNTS[1];
+const THIRD = MAINNET_ACCOUNTS[2];
+const FOURTH = MAINNET_ACCOUNTS[3];
 const GUEST = "guest_abcdefgh1234";
 const TX = `txid_rdx1${"q".repeat(58)}`;
 const OTHER_TX = `txid_rdx1${"p".repeat(58)}`;
 
 let baseUrl = "";
 let server: ReturnType<ReturnType<typeof CreateApp>["listen"]>;
+
+// A stand-in Gateway. POST /api/admin/rewards/sent reads the transaction from
+// it before recording anything; `gatewayReply` decides what it says.
+// GATEWAY_URL is read when services/gateway.ts loads, so it is set in before().
+let gateway: http.Server;
+let gatewayCalls: string[] = [];
+let gatewayReply: (intentHash: string) => { status: number; body: unknown };
+
+const committed = (changes: Array<[string, string, string]> = []) => ({
+  status: 200,
+  body: {
+    transaction: {
+      transaction_status: "CommittedSuccess",
+      balance_changes: {
+        fungible_balance_changes: changes.map(([entity_address, resource_address, balance_change]) => ({
+          entity_address,
+          resource_address,
+          balance_change,
+        })),
+      },
+    },
+  },
+});
+
+const DAN_RESOURCE = "resource_rdx1tknxxxxxxxxxradxrdxxxxxxxxx009923554798xxxxxxxxxradxrd";
+const recordResource = () =>
+  getDb()
+    .prepare("INSERT INTO vault_balances (token_name, token_resource, total_deposited) VALUES ('DAN', ?, 1000)")
+    .run(DAN_RESOURCE);
 
 // The admin and POST limiters count per IP, so each request gets its own
 // forwarded address (trust proxy = 1).
@@ -71,6 +103,20 @@ const markSent = (ids: unknown, tx_id: string) => call("POST", "/admin/rewards/s
 
 describe("admin task grants and sent rewards", () => {
   before(async () => {
+    gateway = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => (raw += chunk));
+      req.on("end", () => {
+        const intentHash = JSON.parse(raw || "{}").intent_hash ?? "";
+        gatewayCalls.push(`${req.url} ${intentHash}`);
+        const reply = gatewayReply(intentHash);
+        res.writeHead(reply.status, { "content-type": "application/json" });
+        res.end(JSON.stringify(reply.body));
+      });
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
+    process.env.GATEWAY_URL = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+
     runMigrations(getDb());
     const { createApp } = await import("../../app");
     server = createApp().listen(0);
@@ -80,12 +126,17 @@ describe("admin task grants and sent rewards", () => {
 
   beforeEach(() => {
     getDb().exec(
-      "DELETE FROM reward_history; DELETE FROM roll_credits; DELETE FROM starting_balance_grants; DELETE FROM auth_sessions; DELETE FROM players;"
+      "DELETE FROM reward_history; DELETE FROM vault_balances; DELETE FROM roll_credits; DELETE FROM starting_balance_grants; DELETE FROM auth_sessions; DELETE FROM players;"
     );
+    gatewayCalls = [];
+    // Default: the transaction is committed. No coin has a resource on record
+    // unless a test calls recordResource(), so no deposit is checked.
+    gatewayReply = () => committed();
   });
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => gateway.close(() => resolve()));
     closeDb();
   });
 
@@ -146,7 +197,10 @@ describe("admin task grants and sent rewards", () => {
     assert.equal(mine.sendable, true);
     assert.equal(owed.find((p: any) => p.address === GUEST).sendable, false);
 
-    assert.deepEqual((await markSent([a, b], TX)).body, { ok: true, marked: 2, already: 0 });
+    assert.deepEqual((await markSent([a, b], TX)).body, {
+      ok: true, marked: 2, already: 0, deposits_checked: 0, unchecked_tokens: ["DAN"],
+    });
+    assert.deepEqual(gatewayCalls, [`/transaction/committed-details ${TX}`]);
     assert.deepEqual(statusOf(a), { status: "distributed", tx_id: TX });
     const left = (await call("GET", "/admin/rewards/pending")).body.players;
     assert.equal(left.some((p: any) => p.address === ADDR), false);
@@ -162,12 +216,126 @@ describe("admin task grants and sent rewards", () => {
       assert.equal((await markSent(ids, TX)).status, 409);
       assert.equal(statusOf(a).status, "pending");
     }
+    assert.deepEqual(gatewayCalls, [], "a request that is wrong by itself costs no Gateway call");
     await markSent([a], TX);
-    assert.deepEqual((await markSent([a], TX)).body, { ok: true, marked: 0, already: 1 });
+    const replay = (await markSent([a], TX)).body;
+    assert.deepEqual({ marked: replay.marked, already: replay.already }, { marked: 0, already: 1 });
     assert.equal((await markSent([a], OTHER_TX)).status, 409);
     assert.equal(statusOf(a).tx_id, TX);
     assert.equal((await markSent([a], "nope")).status, 400);
     assert.equal((await markSent([], TX)).status, 400);
+  });
+
+  it("refuses a transaction id the ledger has not committed, and records nothing", async () => {
+    const a = addReward(ADDR);
+    const replies: Array<[string, { status: number; body: unknown }, number]> = [
+      ["unknown to the Gateway", { status: 404, body: { message: "Transaction not found" } }, 409],
+      ["failed", { status: 200, body: { transaction: { transaction_status: "CommittedFailure" } } }, 409],
+      ["still pending", { status: 200, body: { transaction: { transaction_status: "Pending" } } }, 409],
+      ["empty reply", { status: 200, body: {} }, 409],
+      ["Gateway down", { status: 503, body: {} }, 502],
+    ];
+    for (const [name, reply, expected] of replies) {
+      gatewayReply = () => reply;
+      const res = await markSent([a], TX);
+      assert.equal(res.status, expected, name);
+      assert.equal(res.body.ok, false, name);
+      assert.deepEqual(statusOf(a), { status: "pending", tx_id: null }, name);
+    }
+    assert.match((await markSent([a], TX)).body.error, /nothing was recorded/);
+    assert.equal(gatewayCalls.length, replies.length + 1);
+  });
+
+  it("with the coin's resource on record, each player must have received their coins in that transaction", async () => {
+    recordResource();
+    const mine = addReward(ADDR, 100);
+    const mine2 = addReward(ADDR, 25);
+    const theirs = addReward(OTHER, 100);
+
+    // OTHER's deposit was refused and refunded: the transaction still committed.
+    gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "125"]]);
+    const refused = await markSent([mine, mine2, theirs], TX);
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error, new RegExp(`did not pay 1 of 2 expected deposits.*reward ${theirs}: 100 DAN to ${OTHER}`));
+    assert.deepEqual(refused.body.unpaid_reward_ids, [theirs]);
+    assert.deepEqual(refused.body.recordable_ids, [mine, mine2]);
+    assert.equal(statusOf(mine).status, "pending", "all or nothing");
+
+    // The players who were paid can be recorded; the refused one stays owed.
+    const paid = await markSent([mine, mine2], TX);
+    assert.deepEqual(paid.body, { ok: true, marked: 2, already: 0, deposits_checked: 1, unchecked_tokens: [] });
+    assert.equal(statusOf(theirs).status, "pending");
+
+    // A short deposit is refused too.
+    gatewayReply = () => committed([[OTHER, DAN_RESOURCE, "99.99"]]);
+    assert.equal((await markSent([theirs], OTHER_TX)).status, 409);
+    gatewayReply = () => committed([[OTHER, DAN_RESOURCE, "100"]]);
+    assert.equal((await markSent([theirs], OTHER_TX)).status, 200);
+  });
+
+  it("a partly refused batch names every unpaid player, and the ids it lists as recordable do record", async () => {
+    recordResource();
+    const paidA = addReward(ADDR, 100);
+    const unpaidB = addReward(OTHER, 100);
+    const unpaidC = addReward(THIRD, 50);
+    const paidC2 = addReward(FOURTH, 10);
+
+    // Two of four deposits were refused and refunded.
+    gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "100"], [FOURTH, DAN_RESOURCE, "10"]]);
+    const refused = await markSent([paidA, unpaidB, unpaidC, paidC2], TX);
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error, /did not pay 2 of 4 expected deposits/);
+    assert.match(refused.body.error, new RegExp(`reward ${unpaidB}: 100 DAN to ${OTHER}`));
+    assert.match(refused.body.error, new RegExp(`reward ${unpaidC}: 50 DAN to ${THIRD}`));
+    assert.deepEqual(refused.body.unpaid_reward_ids, [unpaidB, unpaidC]);
+    assert.deepEqual(refused.body.recordable_ids, [paidA, paidC2]);
+    for (const id of [paidA, unpaidB, unpaidC, paidC2]) assert.equal(statusOf(id).status, "pending");
+
+    const recorded = await markSent(refused.body.recordable_ids, TX);
+    assert.equal(recorded.status, 200);
+    assert.equal(recorded.body.marked, 2);
+    assert.equal(statusOf(unpaidB).status, "pending");
+    assert.equal(statusOf(unpaidC).status, "pending");
+
+    // What is still owed is exactly the unpaid pair: the next sheet pays nobody twice.
+    const owed = await call("GET", "/admin/rewards/pending");
+    const owedIds = owed.body.players.flatMap((p: any) => p.rewards.map((r: any) => r.id)).sort((a: number, b: number) => a - b);
+    assert.deepEqual(owedIds, [unpaidB, unpaidC]);
+  });
+
+  it("two coin names on one resource are added together: one deposit cannot stand for both", async () => {
+    recordResource();
+    getDb()
+      .prepare("INSERT INTO vault_balances (token_name, token_resource, total_deposited) VALUES ('DAN2', ?, 1000)")
+      .run(DAN_RESOURCE);
+    const dan = addReward(ADDR, 100);
+    const dan2 = Number(
+      getDb()
+        .prepare(
+          "INSERT INTO reward_history (radix_address, token_name, amount, trigger_type) VALUES (?, 'DAN2', 100, 'milestone')"
+        )
+        .run(ADDR).lastInsertRowid
+    );
+
+    gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "100"]]);
+    const half = await markSent([dan, dan2], TX);
+    assert.equal(half.status, 409, "100 arrived; 200 of this resource is owed");
+    assert.deepEqual(half.body.unpaid_reward_ids, [dan, dan2]);
+    assert.equal(statusOf(dan).status, "pending");
+
+    gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "200"]]);
+    assert.equal((await markSent([dan, dan2], TX)).status, 200);
+  });
+
+  it("one transaction cannot be recorded twice for the same coins in two calls", async () => {
+    recordResource();
+    const first = addReward(ADDR, 100);
+    const second = addReward(ADDR, 100);
+    gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "100"]]);
+    assert.equal((await markSent([first], TX)).status, 200);
+    const again = await markSent([second], TX);
+    assert.equal(again.status, 409, "the transaction deposited 100, not 200");
+    assert.equal(statusOf(second).status, "pending");
   });
 
   it("a claim does not say coins were sent", async () => {

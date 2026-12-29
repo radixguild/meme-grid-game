@@ -3,9 +3,9 @@ process.env.DB_PATH = ":memory:";
 /**
  * The level-up bonus is the last free-to-play ROLLS faucet.
  *
- * Streak ROLLS went to 0 and lucky drops moved behind board completion, which
- * leaves `LEVEL_UP_MEME` (levels 2-10, 2,725 ROLLS in total) as the only path
- * that hands out ROLLS for playing. It was applied as a bare
+ * Streak ROLLS went to 0 and lucky drops are retired, which leaves
+ * `LEVEL_UP_ROLLS` (level 2 only, 25 ROLLS) as the only path that hands out
+ * ROLLS for playing. It was once applied as a bare
  * `meme_balance - ? + ?` inside the per-roll UPDATE, so it appeared in no ledger,
  * could not be attributed or audited, and had no idempotency guard: the only
  * thing stopping a level paying twice was the level comparison itself.
@@ -18,7 +18,7 @@ import { describe, it, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { getDb, closeDb } from "../../connection";
 import { runMigrations } from "../../migrations/runner";
-import { updatePlayerAfterRoll, getPlayer } from "../players";
+import { updatePlayerAfterRoll, getPlayer, LEVEL_UP_ROLLS } from "../players";
 
 const ADDR = "guest_levelledger";
 
@@ -65,7 +65,7 @@ describe("the level-up ROLLS bonus goes through the roll_credits ledger", () => 
 
     const rows = ledgerRows(ADDR);
     assert.equal(rows.length, 1, "the grant must be recorded, not applied invisibly");
-    assert.equal(rows[0].amount, 25, "level 2 pays 25 ROLLS (LEVEL_UP_MEME)");
+    assert.equal(rows[0].amount, 25, "level 2 pays 25 ROLLS (LEVEL_UP_ROLLS)");
     assert.equal(rows[0].source_ref, "level:2", "the level is the idempotency key");
   });
 
@@ -105,17 +105,22 @@ describe("the level-up ROLLS bonus goes through the roll_credits ledger", () => 
     assert.equal(getPlayer(ADDR)!.meme_balance, 999);
   });
 
-  it("each level has its own ref, so later levels still pay", () => {
+  it("levels 3 to 10 pay no ROLLS", () => {
     seedPlayer(ADDR);
     updatePlayerAfterRoll(ADDR, 2000, 1); // level 2
-    updatePlayerAfterRoll(ADDR, 4000, 1); // level 3 at 6,000 XP
+    updatePlayerAfterRoll(ADDR, 13000, 1); // level 3 at 15,000 XP
+    assert.equal(getPlayer(ADDR)!.level, 3);
+    updatePlayerAfterRoll(ADDR, 485000, 1); // level 10 at 500,000 XP
+    assert.equal(getPlayer(ADDR)!.level, 10);
 
     const rows = ledgerRows(ADDR);
-    assert.deepEqual(
-      rows.map((r) => r.source_ref),
-      ["level:2", "level:3"],
-      "the guard is per level, not per player"
-    );
-    assert.deepEqual(rows.map((r) => r.amount), [25, 50]);
+    assert.deepEqual(rows.map((r) => r.source_ref), ["level:2"], "only level 2 is a grant");
+    assert.deepEqual(rows.map((r) => r.amount), [25]);
+    // 1000 - 3 rolls spent + 25 for level 2, and nothing for levels 3 to 10.
+    assert.equal(getPlayer(ADDR)!.meme_balance, 1022);
+  });
+
+  it("LEVEL_UP_ROLLS names level 2 and nothing else", () => {
+    assert.deepEqual(LEVEL_UP_ROLLS, { 2: 25 });
   });
 });

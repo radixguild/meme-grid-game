@@ -1,18 +1,14 @@
 import { Router } from "express";
 import { validateAddress, parseLimit } from "../middleware/validate";
 import { requireAuth } from "../middleware/require-auth";
-import { getPlayer, getOrCreatePlayer, updatePlayerAfterRoll, updatePlayerBoardComplete, getPlayerWithLevelInfo, creditStartingBalanceOnce, getPityCounter } from "../db/queries/players";
-import { getActiveBoard, createBoard, createDailyBoardOnce, getDailyBoardForDate, updateBoard, recordRoll, countCompletedBoards, getBoardHistory } from "../db/queries/boards";
-import { checkAndAwardAchievements } from "../db/queries/achievements";
-import { generateGrid, getDailySeed, todayUtcDate, GRID_SIZE } from "../game/grid";
-import { processRoll, processWild } from "../game/engine";
-import { validateNewBoard, validateRoll } from "../game/state-machine";
+import { getPlayer, getOrCreatePlayer, updatePlayerAfterRoll, getPlayerWithLevelInfo, creditStartingBalanceOnce } from "../db/queries/players";
+import { getActiveBoard, createBoard, createDailyBoardOnce, getDailyBoardForDate, updateBoard, countCompletedBoards, getBoardHistory } from "../db/queries/boards";
+import { rollOnce, wildOnce, playRolls, MAX_PLAY_ROLLS } from "../db/queries/turns";
+import { generateGrid, getDailySeed, todayUtcDate } from "../game/grid";
+import { validateNewBoard } from "../game/state-machine";
 import { getDb } from "../db/connection";
-import { addPowerUp } from "../db/queries/powerups";
-import { rollForDrop, checkMilestone } from "../game/powerup-drops";
-import { settleBoardCompletion, checkMilestoneRewards, type RewardDrop } from "../game/rewards";
 
-import { BOARD_COST, ROLL_COST, FREE_STARTING_BALANCE } from "../game/economy";
+import { BOARD_COST, FREE_STARTING_BALANCE } from "../game/economy";
 import { recordCreditOnly } from "../db/queries/roll-credits";
 import { isOnChainAddress } from "../middleware/validate";
 import { hashIp } from "../auth/guest-id";
@@ -182,116 +178,9 @@ router.post("/game/:address/board/new", validateAddress, requireAuth({ mode: "re
 // POST /api/game/:address/board/roll — execute a roll (transactional)
 router.post("/game/:address/board/roll", validateAddress, requireAuth({ mode: "required-for-wallets" }), (req, res) => {
   const { address } = req.params;
-  const db = getDb();
 
   try {
-    const result = db.transaction(() => {
-      const board = getActiveBoard(address);
-      validateRoll(board?.status as any ?? null);
-
-      const player = getPlayerWithLevelInfo(address)!;
-      const oldLevel = player.level;
-      const useExtra = board!.extra_turns > 0;
-      const cost = useExtra ? 0 : ROLL_COST;
-
-      if (!useExtra && player.meme_balance < ROLL_COST) {
-        throw new Error(`Not enough ROLLS. Need ${ROLL_COST}, have ${player.meme_balance}.`);
-      }
-
-      const pityCounter = getPityCounter(address);
-      const magnetActive = (board!.magnet_remaining ?? 0) > 0;
-      const outcome = processRoll(board!.grid, pityCounter, magnetActive);
-
-      // Update board state
-      board!.score += outcome.scoreChange;
-      board!.rolls_used += 1;
-      if (useExtra) board!.extra_turns -= 1;
-      if (outcome.extraTurn) board!.extra_turns += 1;
-      if (outcome.wildCardEarned) board!.wild_cards += 1;
-      if (outcome.cellCompleted) board!.cells_completed += 1;
-      if (outcome.boardCompleted) board!.status = "completed";
-      board!.lines_completed = (board!.lines_completed || 0) + outcome.lines.length;
-      board!.patterns_completed = (board!.patterns_completed || 0) + outcome.patterns.length;
-
-      // Decrement active power-up counters
-      if (board!.xray_remaining > 0) board!.xray_remaining -= 1;
-      if (board!.magnet_remaining > 0) board!.magnet_remaining -= 1;
-
-      updateBoard(board!);
-
-      // Record roll audit
-      const specialEffect = outcome.extraTurn ? "extra_turn" : outcome.wildCardEarned ? "wild_card" : null;
-      recordRoll(
-        board!.id, address, outcome.cellRow, outcome.cellCol, outcome.cellType,
-        outcome.oldHits, outcome.newHits, outcome.cellCompleted, outcome.scoreChange,
-        outcome.xpEarned, specialEffect, useExtra
-      );
-
-      // Update player XP, balance, and pity counter
-      const newPity = outcome.cellCompleted ? 0 : pityCounter + 1;
-      updatePlayerAfterRoll(address, outcome.xpEarned, cost);
-      db.prepare("UPDATE players SET pity_counter = ? WHERE radix_address = ?").run(newPity, address);
-
-      // Check achievements on board completion
-      let newAchievements: any[] = [];
-      let milestoneRewards: RewardDrop[] = [];
-      let rewardDrops: RewardDrop[] = [];
-      if (outcome.boardCompleted) {
-        const updatedPlayer = getPlayerWithLevelInfo(address)!;
-        updatePlayerBoardComplete(address, board!.score);
-        const gridsCompleted = countCompletedBoards(address);
-        newAchievements = checkAndAwardAchievements(address, {
-          grids_completed: gridsCompleted,
-          best_score: Math.max(updatedPlayer.best_score, board!.score),
-          total_rolls: updatedPlayer.total_rolls,
-          level: updatedPlayer.level,
-          board_id: board!.id,
-          board_score: board!.score,
-        });
-        // Meme-coin milestone rewards from vault
-        milestoneRewards = checkMilestoneRewards(address, gridsCompleted, board!.id);
-        // Lucky drops settle here, not per cell — an unfinished board pays nothing.
-        rewardDrops = settleBoardCompletion(address, board!.id, board!.cells_completed);
-      }
-
-      // Power-up drops on cell completion
-      const powerUpDrops: Array<{ type: string; reason: string }> = [];
-      if (outcome.cellCompleted) {
-        // Random drop (~15% chance)
-        const randomDrop = rollForDrop();
-        if (randomDrop) {
-          addPowerUp(address, randomDrop.type);
-          powerUpDrops.push(randomDrop);
-        }
-        // Milestone award (at 8, 16, 24, 32, 48, 56 cells)
-        const milestone = checkMilestone(board!.cells_completed);
-        if (milestone) {
-          addPowerUp(address, milestone.type);
-          powerUpDrops.push(milestone);
-        }
-      }
-
-      const updatedPlayerFinal = getPlayerWithLevelInfo(address)!;
-      const leveledUp = updatedPlayerFinal.level > oldLevel;
-
-      // Combine all reward drops
-      const allRewardDrops = [...rewardDrops, ...milestoneRewards];
-
-      return {
-        outcome,
-        board: getActiveBoard(address) ?? { ...board!, status: "completed" },
-        player: updatedPlayerFinal,
-        achievements: newAchievements,
-        power_up_drops: powerUpDrops,
-        reward_drops: allRewardDrops,
-        leveled_up: leveledUp ? {
-          new_level: updatedPlayerFinal.level,
-          level_name: updatedPlayerFinal.level_name,
-          level_emoji: updatedPlayerFinal.level_emoji,
-        } : null,
-      };
-    })();
-
+    const result = rollOnce(address);
     res.json({ ok: true, ...result, board: redactBoard(result.board) });
   } catch (err: any) {
     res.status(400).json({ ok: false, error: err.message });
@@ -302,83 +191,26 @@ router.post("/game/:address/board/roll", validateAddress, requireAuth({ mode: "r
 router.post("/game/:address/board/wild", validateAddress, requireAuth({ mode: "required-for-wallets" }), (req, res) => {
   const { address } = req.params;
   const { row, col } = req.body;
-  const db = getDb();
 
   try {
-    const result = db.transaction(() => {
-      const board = getActiveBoard(address);
-      if (!board || board.status !== "active") {
-        throw new Error("No active board");
-      }
-      if (board.wild_cards <= 0) {
-        throw new Error("No wild cards available");
-      }
-      const rowNum = parseInt(String(row), 10);
-      const colNum = parseInt(String(col), 10);
-      if (
-        isNaN(rowNum) || isNaN(colNum) ||
-        rowNum < 0 || rowNum >= GRID_SIZE ||
-        colNum < 0 || colNum >= GRID_SIZE
-      ) {
-        throw new Error("Invalid cell coordinates");
-      }
+    const { outcome, board, player, achievements, reward_drops } = wildOnce(address, row, col);
+    res.json({ ok: true, outcome, board: redactBoard(board), player, achievements, reward_drops });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
 
-      // Wild card = targeted cell completion
-      const outcome = processWild(board.grid, rowNum, colNum);
+// POST /api/game/:address/board/play — "Play my rolls": body { max_rolls? }.
+// Plays up to max_rolls dice rolls (default and most: MAX_PLAY_ROLLS) in one
+// transaction and returns every step plus a summary. One request, because the
+// per-IP limit is 60 POSTs a minute (middleware/rate-limit.ts) and a full board
+// is about 90 rolls. Same auth as a single roll.
+router.post("/game/:address/board/play", validateAddress, requireAuth({ mode: "required-for-wallets" }), (req, res) => {
+  const { address } = req.params;
+  const maxRolls = req.body?.max_rolls ?? MAX_PLAY_ROLLS;
 
-      board.wild_cards -= 1;
-      board.score += outcome.scoreChange;
-      board.rolls_used += 1;
-      if (outcome.cellCompleted) board.cells_completed += 1;
-      if (outcome.extraTurn) board.extra_turns += 1;
-      if (outcome.wildCardEarned) board.wild_cards += 1;
-      if (outcome.boardCompleted) board.status = "completed";
-      board.lines_completed = (board.lines_completed || 0) + outcome.lines.length;
-      board.patterns_completed = (board.patterns_completed || 0) + outcome.patterns.length;
-
-      updateBoard(board);
-
-      recordRoll(
-        board.id, address, outcome.cellRow, outcome.cellCol, outcome.cellType,
-        outcome.oldHits, outcome.newHits, outcome.cellCompleted, outcome.scoreChange,
-        outcome.xpEarned, "wild_free_roll", false
-      );
-
-      updatePlayerAfterRoll(address, outcome.xpEarned, 0);
-
-      let newAchievements: any[] = [];
-      let rewardDrops: RewardDrop[] = [];
-      if (outcome.boardCompleted) {
-        updatePlayerBoardComplete(address, board.score);
-        const player = getPlayerWithLevelInfo(address)!;
-        const gridsCompleted = countCompletedBoards(address);
-        newAchievements = checkAndAwardAchievements(address, {
-          grids_completed: gridsCompleted,
-          best_score: Math.max(player.best_score, board.score),
-          total_rolls: player.total_rolls,
-          level: player.level,
-          board_id: board.id,
-          board_score: board.score,
-        });
-        // A board finished on a wild card is still a finished board. This path
-        // awarded achievements but never milestone rewards — a pre-existing gap that
-        // only showed up once drops moved to completion, since the last cell landing
-        // on a wild would otherwise pay nothing at all.
-        rewardDrops = [
-          ...checkMilestoneRewards(address, gridsCompleted, board.id),
-          ...settleBoardCompletion(address, board.id, board.cells_completed),
-        ];
-      }
-
-      return {
-        outcome: { ...outcome, message: `Free roll (wild card)! ${outcome.message}` },
-        board: getActiveBoard(address) ?? { ...board, status: "completed" },
-        player: getPlayerWithLevelInfo(address),
-        achievements: newAchievements,
-        reward_drops: rewardDrops,
-      };
-    })();
-
+  try {
+    const result = playRolls(address, maxRolls);
     res.json({ ok: true, ...result, board: redactBoard(result.board) });
   } catch (err: any) {
     res.status(400).json({ ok: false, error: err.message });

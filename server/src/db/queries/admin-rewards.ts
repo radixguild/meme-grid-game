@@ -1,9 +1,11 @@
 // Operator-side writes: task roll grants, and the record of coins sent by hand.
-// Nothing here touches the chain.
+// Nothing here touches the chain. The route that records a send checks the
+// transaction on the Gateway first (routes/admin.ts, services/payout.ts).
 
 import { getDb } from "../connection";
 import { getOrCreatePlayer } from "./players";
 import { creditRolls } from "./roll-credits";
+import { toUnits, type ExpectedDeposit } from "../../services/payout";
 
 /** A player's first task grant: one full board. */
 export const FIRST_TASK_ROLLS_CAP = 90;
@@ -85,8 +87,67 @@ export type MarkSentResult =
   | { ok: true; marked: number; already: number }
   | { ok: false; error: string };
 
-/** All or nothing: every id is checked before any row changes. */
-export function markRewardsSent(ids: number[], txId: string): MarkSentResult {
+/** token_name → resource address on record (vault_balances), for the payout sheet. */
+export function listTokenResources(): Record<string, string | null> {
+  const rows = getDb()
+    .prepare("SELECT token_name, token_resource FROM vault_balances")
+    .all() as Array<{ token_name: string; token_resource: string | null }>;
+  return Object.fromEntries(rows.map((r) => [r.token_name, r.token_resource]));
+}
+
+/**
+ * What `txId` must have deposited for `ids` to count as sent: one entry per
+ * player per resource, so two coin names that share one resource address are
+ * added together and a deposit of one cannot stand for both. A coin with no
+ * resource on record is keyed by its name. Rewards already recorded against the same transaction are
+ * added in, so one transaction cannot be used twice for the same coins by
+ * recording it in two calls. Ids that do not exist are left to markRewardsSent.
+ */
+export function expectedDepositsFor(ids: number[], txId: string): ExpectedDeposit[] {
+  const unique = [...new Set(ids)];
+  const rows = getDb()
+    .prepare(
+      `SELECT h.id, h.radix_address, h.token_name, h.amount, vb.token_resource
+         FROM reward_history h
+         LEFT JOIN vault_balances vb ON vb.token_name = h.token_name
+        WHERE h.id IN (${unique.map(() => "?").join(",")})
+           OR (h.status = 'distributed' AND h.tx_id = ?)
+        ORDER BY h.id`
+    )
+    .all(...unique, txId) as Array<{
+      id: number; radix_address: string; token_name: string; amount: number; token_resource: string | null;
+    }>;
+
+  const out = new Map<string, ExpectedDeposit>();
+  for (const row of rows) {
+    const units = toUnits(row.amount);
+    if (units === null) throw new Error(`reward ${row.id} has an amount that is not a positive number`);
+    const resource = row.token_resource || null;
+    const key = `${row.radix_address}|${resource ?? `name:${row.token_name}`}`;
+    const entry = out.get(key);
+    if (entry) {
+      entry.units += units;
+      entry.reward_ids.push(row.id);
+      if (!entry.token_name.split("/").includes(row.token_name)) entry.token_name += `/${row.token_name}`;
+    } else {
+      out.set(key, {
+        address: row.radix_address,
+        token_name: row.token_name,
+        resource,
+        units,
+        reward_ids: [row.id],
+      });
+    }
+  }
+  return [...out.values()];
+}
+
+/**
+ * All or nothing: every id is checked before any row changes. With `dryRun`
+ * the checks run and nothing is written, so the route can refuse a bad request
+ * before it asks the Gateway anything.
+ */
+export function markRewardsSent(ids: number[], txId: string, opts: { dryRun?: boolean } = {}): MarkSentResult {
   const db = getDb();
   return db.transaction((): MarkSentResult => {
     const get = db.prepare("SELECT radix_address, status, tx_id FROM reward_history WHERE id = ?");
@@ -105,6 +166,7 @@ export function markRewardsSent(ids: number[], txId: string): MarkSentResult {
         todo.push(id);
       }
     }
+    if (opts.dryRun) return { ok: true, marked: todo.length, already };
     const mark = db.prepare(
       `UPDATE reward_history SET status = 'distributed', tx_id = ?, sent_at = strftime('%s','now')
         WHERE id = ?`

@@ -32,6 +32,60 @@ yet deployed (marked "not yet deployed" below)._
 _Edited 28 Dec 2026 to record the deploys of `dc9f0e7` and `8748eaa` ("Deployed build" and the
 Content-Security-Policy entry); nothing else was re-read._
 
+_Edited 30 Dec 2026 for code changes on `main` that are **not yet deployed** (the "Not yet
+deployed" block below, and the lines marked "not yet deployed" under "Right now", "Live today" and
+"Switched off or not built"). Read that day: this repository's code and its tests only. Nothing on
+the live site, the host or the ledger was read._
+
+## Not yet deployed *(code on `main` since 2026-12-30; the live site still runs the build named below)*
+
+Each line is backed by a test under `server/src/`; none has run on the live site.
+
+- **Levels.** Level 2 stays at 2,000 XP and still pays 25 ROLLS. Levels 3 to 10 move to 15,000,
+  30,000, 50,000, 75,000, 125,000, 200,000, 300,000 and 500,000 XP and pay no ROLLS. Migration 022
+  recomputes each player's stored level from their XP, so some levels will read lower than before;
+  XP is unchanged and ROLLS already paid for a level are not taken back.
+- **One otter square per board**, placed after the other squares are drawn. A Daily Challenge
+  board is still the same for everyone on a given day; a daily board started after the deploy has
+  a different layout from one started before it on that day.
+- **Collectibles are minted only when the player asks, and only two kinds can be:** First Grid
+  (`first_grid`) and Grid Master (`ten_grids`), through `POST /api/nfts/:address/mint`, which needs
+  a wallet sign-in. Every other achievement stays an app record. Migration 021 marks every mint
+  still waiting in the queue as `skipped` (not `failed`); a skipped First Grid or Grid Master is
+  queued again when its player asks. The daily mint cap is unchanged. The on-chain collection is
+  unchanged.
+- **"Play my rolls":** `POST /api/game/:address/board/play` plays up to 128 dice rolls in one
+  request and one database transaction, with the same rules as single rolls. A wild card is played
+  on the unfinished square that needs the most hits; power-ups are not used.
+- **Lucky drops and the weekly tournament are removed.** The only rule that can accrue a coin
+  reward is `milestone`: a fixed, published amount for a wallet's Nth finished board, when the
+  operator has loaded a coin, or what is left of that coin if less than the amount remains. No coin
+  reward depends on a dice result, a random draw or a leaderboard place. `POST /api/vault/setup`
+  refuses `lucky_drop` and `tournament`; `POST /api/vault/tournament` answers 410 and accrues
+  nothing; a `lucky_drop` or `tournament` row left in the database is ignored and not listed by
+  `GET /api/vault/config`. A test reads the server source and fails if any code but the milestone
+  rule writes a reward row.
+- **Collectible re-asks are limited.** A mint that used up its three attempts can be asked for
+  again once in 24 hours (the route answers 429 before that), and a mint put back goes to the end
+  of the queue, so one account whose mints keep failing cannot take the day's capped mints.
+  Not fixed here: a mint left in `minting` by a server restart is not retried.
+- **Payout sheet.** `server/src/tools/payout-sheet.ts`, run by hand, prints one transaction manifest
+  that pays every coin reward still owed from a prize account given as its argument: one
+  refund-on-refusal deposit per player per coin, no fee line. It signs and sends nothing, and it
+  does not load the server's env files (a test checks its imports); it reads `DB_PATH` and
+  `RADIX_NETWORK` from the command's environment only. The manifest is checked by the Radix Engine
+  Toolkit's static validation in the tests; it has not been previewed or submitted on any network.
+  The sheet lists every reward not yet recorded as sent, so a send must be recorded before the
+  sheet is run again, or the second sheet pays the same rewards twice; the tool prints this.
+- **`POST /api/admin/rewards/sent` checks the ledger first.** It reads the transaction from the
+  Gateway and records nothing unless it is committed as a success and, for a coin whose resource
+  address is on record, each player's account received at least the owed amount in it. Deposits
+  are added up per account per resource address, so two coin names on one resource cannot both
+  pass on one deposit. When some deposits were refused, nothing is recorded and the reply lists
+  every unpaid reward id and the ids that can be recorded in a second call. A coin with no
+  resource address on record is recorded on the commit alone, and the reply names it. Not checked:
+  which account paid, and how old the transaction is.
+
 ## Right now *(as of 2026-11-15, except where a line gives a different date)*
 
 - **Deployed build.** The live site runs `main` at commit `8748eaa` (PR #70), deployed on
@@ -92,7 +146,9 @@ Content-Security-Policy entry); nothing else was re-read._
 - **No independent audit** of the blueprints or the server. The only review on file is the
   operator's own, and the v1 vault defect below is the proof that the self-review missed things.
 - **The paid economy is off.** Boards are free (`BOARD_COST` is 0), rolls cost 1 ROLL from a
-  server-side balance, and ROLLS come only from the one-time 15-ROLL grant and level-up bonuses.
+  server-side balance, and ROLLS come only from the one-time 15-ROLL grant, level-up bonuses and
+  (since the 2026-12-28 deploy) the operator's task grants. Not yet deployed: only level 2 pays a
+  bonus (see "Not yet deployed").
   Buying ROLLS with XRD is switched off: the v1 vault is retired and the v2 vault is not
   deployed. `GET /api/token/info` reports `vault_component: null` and `phase: 1`.
 - **The NFT prize pool fails closed.** The server publishes a donation address and lists prizes
@@ -119,7 +175,9 @@ Content-Security-Policy entry); nothing else was re-read._
   Funding and spend routes require a proven session for wallet addresses
   (`required-for-wallets`). Guests are server-issued, HMAC-signed ids, metered per IP.
 - **Achievement NFT minting** on Radix mainnet, from the game's own collection to the player's
-  wallet, signed by a server-held key. 13 of the 23 catalogued NFTs are obtainable.
+  wallet, signed by a server-held key. 13 of the 23 catalogued NFTs are obtainable. On the live
+  site a mint is queued when the achievement unlocks. Not yet deployed: a mint is queued only when
+  the player asks, and only for First Grid and Grid Master (see "Not yet deployed").
   Since the 2026-11-13 deploy mints are capped per UTC day by `NFT_MINT_DAILY_CAP` (10 in
   production, read back that day): mints over the cap wait in the queue for the next day and
   are not marked failed. Unset on mainnet means paused (queued, none submitted).
@@ -151,7 +209,8 @@ Content-Security-Policy entry); nothing else was re-read._
   dispatcher that does not exist (`docs/GAME-DESIGN-REVIEW.md` §3). Do not read the catalogue
   as "earn all 23".
 - **On-chain reward distribution ("phase 2").** Rewards are database rows. No raffle, draw or
-  on-chain payout path exists.
+  on-chain payout path exists: the server sends no coins. Not yet deployed: a script prints a
+  payout manifest for the operator to sign by hand (see "Not yet deployed").
 - **Guild integration.** The game was designed as an engagement engine for the Radix Guild
   (`docs/GAME-MODEL-STRATEGY.md`). The feed that would credit Guild activity is designed, not
   built; nothing in this repository reads Guild data. The game has its own dApp definition, its

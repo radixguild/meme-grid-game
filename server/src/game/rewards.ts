@@ -1,7 +1,6 @@
 // Reward vault engine — distributes meme coins through gameplay triggers
 
 import { getDb } from "../db/connection";
-import { randomIntInclusive, rollChance } from "./secure-random";
 
 export interface RewardDrop {
   token_name: string;
@@ -71,106 +70,21 @@ function parseMilestones(tokenName: string, stored: string | null): Milestone[] 
   return valid;
 }
 
-/** Chance in 0..1, and 0 < min <= max, all finite numbers. */
-export function isDropConfig(chance: unknown, min: unknown, max: unknown): boolean {
-  const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
-  return finite(chance) && finite(min) && finite(max) && chance >= 0 && chance <= 1 && min > 0 && min <= max;
-}
+// Lucky drops and the weekly tournament are retired. A coin gift is fixed and
+// published: it depends on how many boards a wallet has finished (the
+// `milestone` rule below), never on a dice result, a random draw or a place on
+// a leaderboard. The amount is the published one, or what is left of the loaded
+// coin if that is less. A `lucky_drop` or `tournament` row left in
+// `reward_config` is ignored, and POST /api/vault/setup refuses new ones.
 
-/**
- * Settle a board's lucky drops, at COMPLETION, one roll per cell that was completed.
- *
- * Lucky drops used to fire as each cell landed, which made them the only path where
- * gameplay produced extractable value without finishing anything. That turned every
- * free ROLL into expected meme-coins: the old 500-ROLL starting balance was ~320 cell
- * completions, about 264 coins per fresh address, and the daily streak faucet added
- * ~111 a day forever. Addresses are cheap and the `account_...` faucet is bounded
- * rather than closed, so partial play had to stop paying.
- *
- * Rolling once per completed cell HERE keeps a finisher's expected payout exactly
- * what it was — the odds and the per-drop range are untouched — while a board that is
- * never finished pays nothing at all. The 15-ROLL trial cannot reach a completed
- * board, so a farmed address now yields zero.
- *
- * Call this from every path that can complete a board: an ordinary roll, a wild card,
- * and a power-up. Rewards that were already gated on completion (achievements,
- * milestones) are unaffected.
- */
-export function settleBoardCompletion(
-  address: string,
-  boardId: number,
-  cellsCompleted: number
-): RewardDrop[] {
-  const drops: RewardDrop[] = [];
-  for (let i = 0; i < cellsCompleted; i++) {
-    drops.push(...rollLuckyDrop(address, boardId));
-  }
-  return drops;
-}
+/** The only rule that can accrue a coin gift. */
+export const REWARD_TRIGGERS = ["milestone"] as const;
 
-/**
- * Roll for a lucky drop. Called only by `settleBoardCompletion` — do NOT call this
- * per cell as a board is played; see the note above.
- * Checks each token in the vault with a lucky_drop config.
- * Returns array of drops (usually 0 or 1).
- */
-export function rollLuckyDrop(address: string, boardId: number): RewardDrop[] {
-  if (!rewardsEnabled() || !canReceiveCoins(address)) return [];
-  const db = getDb();
-  const drops: RewardDrop[] = [];
-
-  const configs = db.prepare(`
-    SELECT rc.*, vb.remaining
-    FROM reward_config rc
-    JOIN vault_balances vb ON vb.token_name = rc.token_name
-    WHERE rc.trigger_type = 'lucky_drop'
-      AND rc.enabled = 1
-      AND vb.remaining > 0
-  `).all() as any[];
-
-  for (const config of configs) {
-    const chance = config.drop_chance ?? 0.15;
-    const min = config.drop_min ?? 1;
-    const configuredMax = config.drop_max ?? 10;
-    // This runs inside the player's finishing move: log and skip, never throw.
-    if (!isDropConfig(chance, min, configuredMax)) {
-      console.warn(`[rewards] skipping invalid lucky_drop config for ${config.token_name}`);
-      continue;
-    }
-    if (!rollChance(chance)) continue;
-
-    const max = Math.min(configuredMax, config.remaining);
-    if (max < min) continue;
-
-    // Whole cents in [min, max], drawn uniformly. Rounded INWARD (ceil the floor,
-    // floor the ceiling) so a drop can never exceed `max`, which is capped at the
-    // vault's remaining balance. The epsilon absorbs float noise like 0.07 * 100.
-    const minCents = Math.ceil(min * 100 - 1e-9);
-    const maxCents = Math.floor(max * 100 + 1e-9);
-    if (maxCents < minCents) continue;
-    const amount = randomIntInclusive(minCents, maxCents) / 100;
-
-    // Record the reward and deduct from vault
-    db.prepare(`
-      INSERT INTO reward_history (radix_address, token_name, amount, trigger_type, trigger_detail, board_id, status)
-      VALUES (?, ?, ?, 'lucky_drop', 'cell_complete', ?, 'pending')
-    `).run(address, config.token_name, amount, boardId);
-
-    db.prepare(`
-      UPDATE vault_balances SET total_distributed = total_distributed + ?, updated_at = strftime('%s','now')
-      WHERE token_name = ?
-    `).run(amount, config.token_name);
-
-    drops.push({
-      token_name: config.token_name,
-      amount,
-      trigger_type: "lucky_drop",
-      trigger_detail: "cell_complete",
-    });
-  }
-
-  return drops;
-}
+/** Rules that used to exist. Setup refuses them by name with a reason. */
+export const RETIRED_TRIGGERS: Record<string, string> = {
+  lucky_drop: "lucky_drop is retired: coin gifts are fixed per finished board. Use trigger_type milestone.",
+  tournament: "tournament is retired: coin gifts do not depend on a leaderboard place. Use trigger_type milestone.",
+};
 
 /**
  * Check and award milestone rewards on board completion.
@@ -221,88 +135,6 @@ export function checkMilestoneRewards(address: string, totalBoards: number, boar
       amount,
       trigger_type: "milestone",
       trigger_detail: `${totalBoards} boards`,
-    });
-  }
-
-  return drops;
-}
-
-/**
- * Calculate tournament prizes from weekly leaderboard.
- * Returns prize allocations but does NOT distribute yet (admin triggers this).
- */
-export function calculateTournamentPrizes(): Array<{ address: string; token_name: string; amount: number; rank: number }> {
-  const db = getDb();
-  const prizes: Array<{ address: string; token_name: string; amount: number; rank: number }> = [];
-
-  const configs = db.prepare(`
-    SELECT rc.*, vb.remaining
-    FROM reward_config rc
-    JOIN vault_balances vb ON vb.token_name = rc.token_name
-    WHERE rc.trigger_type = 'tournament'
-      AND rc.enabled = 1
-      AND vb.remaining > 0
-  `).all() as any[];
-
-  // Get top 3 players by XP this week
-  const weekAgo = Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60;
-  const topPlayers = db.prepare(`
-    SELECT radix_address, SUM(xp_earned) as weekly_xp
-    FROM rolls
-    WHERE created_at > ? AND radix_address LIKE 'account!_%' ESCAPE '!'
-    GROUP BY radix_address
-    ORDER BY weekly_xp DESC
-    LIMIT 3
-  `).all(weekAgo) as any[];
-
-  if (topPlayers.length === 0) return prizes;
-
-  for (const config of configs) {
-    const poolPct = config.tournament_pool_pct ?? 0.1;
-    const pool = config.remaining * poolPct;
-    const splits = JSON.parse(config.tournament_splits || "[50, 30, 20]");
-
-    for (let i = 0; i < Math.min(topPlayers.length, splits.length); i++) {
-      const amount = Math.round(pool * (splits[i] / 100) * 100) / 100;
-      if (amount <= 0) continue;
-
-      prizes.push({
-        address: topPlayers[i].radix_address,
-        token_name: config.token_name,
-        amount,
-        rank: i + 1,
-      });
-    }
-  }
-
-  return prizes;
-}
-
-/**
- * Execute tournament distribution — records rewards and deducts from vault.
- */
-export function distributeTournamentPrizes(weekLabel: string): RewardDrop[] {
-  if (!rewardsEnabled()) return [];
-  const db = getDb();
-  const prizes = calculateTournamentPrizes();
-  const drops: RewardDrop[] = [];
-
-  for (const prize of prizes) {
-    db.prepare(`
-      INSERT INTO reward_history (radix_address, token_name, amount, trigger_type, trigger_detail, status)
-      VALUES (?, ?, ?, 'tournament', ?, 'pending')
-    `).run(prize.address, prize.token_name, prize.amount, `${weekLabel} #${prize.rank}`);
-
-    db.prepare(`
-      UPDATE vault_balances SET total_distributed = total_distributed + ?, updated_at = strftime('%s','now')
-      WHERE token_name = ?
-    `).run(prize.amount, prize.token_name);
-
-    drops.push({
-      token_name: prize.token_name,
-      amount: prize.amount,
-      trigger_type: "tournament",
-      trigger_detail: `${weekLabel} #${prize.rank}`,
     });
   }
 

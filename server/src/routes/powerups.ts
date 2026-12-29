@@ -5,7 +5,7 @@ import { safeParseInt } from "../middleware/validate";
 import { getDb } from "../db/connection";
 import { getPlayerPowerUps, addPowerUp, usePowerUp } from "../db/queries/powerups";
 import { getActiveBoard, updateBoard, recordRoll, countCompletedBoards } from "../db/queries/boards";
-import { settleBoardCompletion, checkMilestoneRewards, type RewardDrop } from "../game/rewards";
+import { checkMilestoneRewards, type RewardDrop } from "../game/rewards";
 import { updatePlayerAfterRoll, updatePlayerBoardComplete, getPlayerWithLevelInfo } from "../db/queries/players";
 import { checkAndAwardAchievements } from "../db/queries/achievements";
 import { isBoardComplete } from "../game/engine";
@@ -225,12 +225,10 @@ router.post(
       // accepts an ACTIVE board, so a status of "completed" here means this action
       // is what completed it.
       //
-      // This block mirrors the completion block in routes/game.ts deliberately. It
-      // used to settle lucky drops ONLY, so finishing with a Row Bomb or a Re-Roll
-      // silently forfeited the achievements, the board-completion stats and the
-      // meme-coin milestone every other finishing move pays. Anything added to
-      // game.ts's completion block belongs here too.
-      let rewardDrops: RewardDrop[] = [];
+      // This block mirrors settleFinishedBoard in db/queries/turns.ts deliberately:
+      // finishing with a Row Bomb or a Re-Roll pays the same achievements,
+      // board-completion stats and fixed coin gift as any other finishing move.
+      // Anything added there belongs here too.
       let milestoneRewards: RewardDrop[] = [];
       let newAchievements: any[] = [];
       if (board.status === "completed") {
@@ -246,7 +244,6 @@ router.post(
           board_score: board.score,
         });
         milestoneRewards = checkMilestoneRewards(address, gridsCompleted, board.id);
-        rewardDrops = settleBoardCompletion(address, board.id, board.cells_completed);
       }
 
       return {
@@ -256,7 +253,7 @@ router.post(
         board: getActiveBoard(address) ?? board,
         player: getPlayerWithLevelInfo(address),
         inventory: getPlayerPowerUps(address),
-        reward_drops: [...rewardDrops, ...milestoneRewards],
+        reward_drops: milestoneRewards,
         achievements: newAchievements,
       };
     })();

@@ -3,7 +3,7 @@ import { validateAddress, parseLimit } from "../middleware/validate";
 import { adminAuth } from "../middleware/admin-auth";
 import { requireAuth } from "../middleware/require-auth";
 import { getDb } from "../db/connection";
-import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone, isDropConfig } from "../game/rewards";
+import { getPendingRewards, getRewardHistory, isMilestone, REWARD_TRIGGERS, RETIRED_TRIGGERS } from "../game/rewards";
 import { getAccountHoldings } from "../services/gateway";
 import { filterAllowedPrizeCollections } from "../services/prize-allowlist";
 import { refuseIfSigner, refuseIfHoldsCustodyBadge, type TreasuryRefusal } from "../services/treasury-guard";
@@ -22,13 +22,15 @@ router.get("/vault/balances", (_req, res) => {
   res.json({ ok: true, balances });
 });
 
-// GET /api/vault/config — public reward config
+// GET /api/vault/config — public reward config. Only the milestone rule can
+// accrue a coin gift (game/rewards.ts), so a stored lucky_drop or tournament
+// row is not listed.
 router.get("/vault/config", (_req, res) => {
   const db = getDb();
   const configs = db.prepare(`
-    SELECT token_name, trigger_type, enabled, drop_chance, drop_min, drop_max, milestone_config, tournament_splits
+    SELECT token_name, trigger_type, enabled, milestone_config
     FROM reward_config
-    WHERE enabled = 1
+    WHERE enabled = 1 AND trigger_type = 'milestone'
   `).all();
 
   res.json({ ok: true, configs });
@@ -84,17 +86,21 @@ router.post("/vault/deposit", adminAuth, (req, res) => {
   res.json({ ok: true, message: `Deposited ${amount} ${token_name} into vault`, balance });
 });
 
-// POST /api/vault/setup — admin: configure reward triggers for a token
+// POST /api/vault/setup — admin: set the milestone table for a token
 router.post("/vault/setup", adminAuth, (req, res) => {
-  const { token_name, trigger_type, drop_chance, drop_min, drop_max, milestone_config, tournament_pool_pct, tournament_splits } = req.body;
+  const { token_name, trigger_type, milestone_config } = req.body;
   if (!token_name || !trigger_type) {
     res.status(400).json({ ok: false, error: "token_name and trigger_type required" });
     return;
   }
 
-  const validTriggers = ["lucky_drop", "milestone", "tournament"];
-  if (!validTriggers.includes(trigger_type)) {
-    res.status(400).json({ ok: false, error: `trigger_type must be one of: ${validTriggers.join(", ")}` });
+  if (typeof trigger_type === "string" && Object.hasOwn(RETIRED_TRIGGERS, trigger_type)) {
+    res.status(400).json({ ok: false, error: RETIRED_TRIGGERS[trigger_type] });
+    return;
+  }
+
+  if (!(REWARD_TRIGGERS as readonly string[]).includes(trigger_type)) {
+    res.status(400).json({ ok: false, error: `trigger_type must be one of: ${REWARD_TRIGGERS.join(", ")}` });
     return;
   }
 
@@ -111,44 +117,15 @@ router.post("/vault/setup", adminAuth, (req, res) => {
 
   const db = getDb();
 
-  // Check what the row will hold: an omitted field keeps its stored value.
-  const stored = db
-    .prepare("SELECT drop_chance, drop_min, drop_max FROM reward_config WHERE token_name = ? AND trigger_type = ?")
-    .get(token_name, trigger_type) as { drop_chance: unknown; drop_min: unknown; drop_max: unknown } | undefined;
-  if (
-    !isDropConfig(
-      drop_chance ?? stored?.drop_chance ?? 0.15,
-      drop_min ?? stored?.drop_min ?? 1,
-      drop_max ?? stored?.drop_max ?? 10
-    )
-  ) {
-    res.status(400).json({
-      ok: false,
-      error: "drop_chance must be a number from 0 to 1, and drop_min and drop_max positive numbers with drop_min <= drop_max",
-    });
-    return;
-  }
-
+  // The drop_* and tournament_* columns belonged to the retired rules. Nothing
+  // reads them now, so they are left at the table's defaults.
+  const stored = milestone_config ? JSON.stringify(milestone_config) : null;
   db.prepare(`
-    INSERT INTO reward_config (token_name, trigger_type, drop_chance, drop_min, drop_max, milestone_config, tournament_pool_pct, tournament_splits)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO reward_config (token_name, trigger_type, milestone_config)
+    VALUES (?, ?, ?)
     ON CONFLICT(token_name, trigger_type) DO UPDATE SET
-      drop_chance = COALESCE(?, drop_chance),
-      drop_min = COALESCE(?, drop_min),
-      drop_max = COALESCE(?, drop_max),
-      milestone_config = COALESCE(?, milestone_config),
-      tournament_pool_pct = COALESCE(?, tournament_pool_pct),
-      tournament_splits = COALESCE(?, tournament_splits)
-  `).run(
-    token_name, trigger_type,
-    drop_chance ?? 0.15, drop_min ?? 1, drop_max ?? 10,
-    milestone_config ? JSON.stringify(milestone_config) : null,
-    tournament_pool_pct ?? 0.1, tournament_splits ? JSON.stringify(tournament_splits) : null,
-    // ON CONFLICT values
-    drop_chance ?? null, drop_min ?? null, drop_max ?? null,
-    milestone_config ? JSON.stringify(milestone_config) : null,
-    tournament_pool_pct ?? null, tournament_splits ? JSON.stringify(tournament_splits) : null,
-  );
+      milestone_config = COALESCE(?, milestone_config)
+  `).run(token_name, trigger_type, stored, stored);
 
   res.json({ ok: true, message: `Configured ${trigger_type} for ${token_name}` });
 });
@@ -209,17 +186,11 @@ router.post("/vault/claim/:address", validateAddress, requireAuth({ mode: "requi
   }
 });
 
-// POST /api/vault/tournament — admin: run weekly tournament distribution
-router.post("/vault/tournament", adminAuth, (req, res) => {
-  const weekLabel = req.body.week_label || `week-${new Date().toISOString().slice(0, 10)}`;
-
-  try {
-    const db = getDb();
-    const drops = db.transaction(() => distributeTournamentPrizes(weekLabel))();
-    res.json({ ok: true, distributed: drops.length, drops });
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
+// POST /api/vault/tournament — retired. It ranked wallets by weekly XP, which
+// comes from dice results, so it could not stand beside the fixed-gift rule.
+// The route stays so an old script gets a plain refusal, not a 404.
+router.post("/vault/tournament", adminAuth, (_req, res) => {
+  res.status(410).json({ ok: false, error: RETIRED_TRIGGERS.tournament });
 });
 
 // GET /api/vault/nfts — public listing of the operator-held prize account.

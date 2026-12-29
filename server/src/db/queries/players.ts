@@ -1,5 +1,5 @@
 import { getDb } from "../connection";
-import { LEVELS, getLevel, getNextLevelXp } from "../../game/levels";
+import { LEVELS, LEVEL_UP_ROLLS, getLevel, getNextLevelXp } from "../../game/levels";
 import { creditXp } from "./xp-credits";
 import { creditRolls } from "./roll-credits";
 
@@ -37,29 +37,19 @@ export function getOrCreatePlayer(address: string): Player {
   return getPlayer(address)!;
 }
 
-// Level up bonus: ROLLS for each level reached. XP can arrive from a roll or
-// from an achievement unlock, so both paths call payLevelUpBonus.
-const LEVEL_UP_MEME: Record<number, number> = {
-  2: 25,   // Lurker
-  3: 50,   // Degen
-  4: 100,  // Diamond Hands
-  5: 150,  // Whale
-  6: 200,  // Chad
-  7: 300,  // Gigabrain
-  8: 400,  // Based
-  9: 500,  // Sigma
-  10: 1000, // Meme Lord
-};
+// The level-up bonus table lives in game/levels.ts. XP can arrive from a roll
+// or from an achievement unlock, so both paths call payLevelUpBonus.
+export { LEVEL_UP_ROLLS };
 
 /**
- * Pay every level above `fromLevel` up to `toLevel`; one XP award can cross
- * several. `sourceRef` is the level, so the ledger's unique index pays each
+ * Pay every paying level above `fromLevel` up to `toLevel`; one XP award can
+ * cross several. `sourceRef` is the level, so the ledger's unique index pays each
  * level once per player, permanently. creditRolls opens a savepoint inside
  * whichever transaction the caller already holds.
  */
 export function payLevelUpBonus(address: string, fromLevel: number, toLevel: number): void {
   for (let level = fromLevel + 1; level <= toLevel; level++) {
-    const amount = LEVEL_UP_MEME[level];
+    const amount = LEVEL_UP_ROLLS[level];
     if (!amount) continue;
     const name = LEVELS.find((l) => l.level === level)?.name;
     creditRolls({

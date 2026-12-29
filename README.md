@@ -1,9 +1,9 @@
 # MEME GRID — a Web3 dice game on Radix
 
 **Live at [memegrid.radixguild.com](https://memegrid.radixguild.com).** An 8×8 grid, a weighted
-d6, server-authoritative gameplay, and achievement NFTs minted to the player's wallet on Radix
-mainnet. Built by one pseudonymous developer ([`bigdev`](https://github.com/bigdevxrd)) as a
-companion to the [Radix Guild](https://radixguild.com). Apache-2.0.
+d6, server-authoritative gameplay, and achievement collectibles on Radix mainnet. Built by one
+pseudonymous developer ([`bigdev`](https://github.com/bigdevxrd)) as a companion to the
+[Radix Guild](https://radixguild.com). Apache-2.0.
 
 > **Read [`STATE.md`](./STATE.md) first.** It says what is live, what is switched off and what is
 > disclosed as a known limit, and it wins over this file wherever the two disagree. The short
@@ -12,15 +12,28 @@ companion to the [Radix Guild](https://radixguild.com). Apache-2.0.
 
 ## What it is
 
+Lines marked **[not yet deployed]** describe code on `main` that the live site does not run yet;
+the words after the mark say what the live site does today. `STATE.md` has the full list.
+
 - Players start an 8×8 board for free, as a guest or with a connected Radix wallet, and roll a
   weighted d6 at **1 ROLL** per roll to reveal cells. A board takes roughly 95–100 rolls to
-  finish and pays out lines, patterns, combos and XP across 10 levels (0 → 300,000 XP).
+  finish and pays out lines, patterns, combos and XP across 10 levels. **[not yet deployed]** the
+  top level is at 500,000 XP; on the live site it is at 300,000.
 - **ROLLS** is a server-side balance, not a token you custody. A first visit is credited 15 ROLLS
-  once; level-ups pay more; daily check-ins pay XP and power-ups only. There is no recurring
-  faucet, and buying ROLLS with XRD is switched off (see "The v1 vault").
-- **Achievement NFTs** mint to the player's wallet on Radix mainnet from the game's own
-  collection. 13 of the 23 catalogued NFTs are obtainable today; the other 10 have unlock
-  conditions that nothing implements yet.
+  once; the operator can grant ROLLS for a checked Radix Guild task; daily check-ins pay XP and
+  power-ups only. There is no recurring faucet, and buying ROLLS with XRD is switched off (see
+  "The v1 vault"). **[not yet deployed]** reaching level 2 pays 25 ROLLS and later levels pay
+  none; on the live site every level-up pays ROLLS.
+- **Achievements**: 13 of the 23 catalogued are obtainable today, and the other 10 have unlock
+  conditions that nothing implements yet. **[not yet deployed]** an achievement is a record in the
+  app, and two of them, First Grid and Grid Master, can also be minted to the player's wallet on
+  Radix mainnet from the game's own collection, only when the player asks; on the live site a
+  mint is queued when an achievement unlocks.
+- **Coin rewards**, when the operator has loaded one, are sent by hand, not by the server.
+  **[not yet deployed]** the only rule is a fixed, published amount for a wallet's Nth finished
+  board (or what is left of the loaded coin, if that is less); the lucky-drop and weekly
+  tournament rules are retired, so no coin depends on a dice result, a random draw or a
+  leaderboard place. On the live site those two rules still exist in the code.
 - All game logic and randomness run server-side. The client never sees a roll before it lands.
 - Guests play without a wallet: guest ids are issued and HMAC-signed by the server and metered
   per IP. Wallet players sign in with ROLA (Radix Off-Ledger Auth) proofs.

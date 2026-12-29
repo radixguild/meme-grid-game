@@ -79,6 +79,7 @@ function setupSchema() {
       nft_name TEXT NOT NULL,
       rarity TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
+      tx_hash TEXT,
       created_at INTEGER DEFAULT (strftime('%s','now'))
     );
   `);

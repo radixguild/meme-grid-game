@@ -140,19 +140,17 @@ describe("processWild", () => {
 describe("otter cell (Radix mascot)", () => {
   it("is registered in CELL_TYPES with its bonus", () => {
     assert.equal(CELL_TYPES.otter.emoji, "🦦");
-    assert.ok(CELL_TYPES.otter.weight > 0);
+    // Placed once per board by generateGrid, not drawn by weight.
+    assert.equal(CELL_TYPES.otter.weight, 0);
     assert.equal(CELL_TYPES.otter.reward, 15);
     assert.equal(CELL_TYPES.otter.xp, 30);
   });
 
-  it("appears in generated grids", () => {
-    let found = 0;
+  it("appears exactly once in every generated grid", () => {
     for (let i = 0; i < 50; i++) {
-      for (const row of generateGrid()) {
-        for (const cell of row) if (cell.type === "otter") found++;
-      }
+      const otters = generateGrid().flat().filter((cell) => cell.type === "otter").length;
+      assert.equal(otters, 1);
     }
-    assert.ok(found > 0, "no otter cells across 50 generated grids");
   });
 
   it("grants otter score and XP on completion", () => {
