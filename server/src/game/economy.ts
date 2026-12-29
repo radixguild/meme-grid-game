@@ -52,3 +52,8 @@ export const FREE_STARTING_BALANCE = 15;
 export function memeForRolls(rolls: number): number {
   return rolls * ROLL_COST;
 }
+
+/** The most dice rolls one "Play my rolls" call plays. A board takes at most
+ *  128 hits (64 squares, 2 hits each), so no call needs more. Kept in this file,
+ *  which imports nothing, so the page's tests can compare their copy with it. */
+export const MAX_PLAY_ROLLS = 128;

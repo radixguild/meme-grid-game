@@ -85,6 +85,37 @@ Each line is backed by a test under `server/src/`; none has run on the live site
   every unpaid reward id and the ids that can be recorded in a second call. A coin with no
   resource address on record is recorded on the commit alone, and the reply names it. Not checked:
   which account paid, and how old the transaction is.
+- **The page (not yet deployed).** Backed by tests under `src/lib/__tests__/` for the numbers and
+  the text, and by one local browser run as a guest for the look; no wallet was connected in that run.
+  - A **"Play my rolls"** button plays every roll the player holds in one request, replays the
+    steps quickly (it can be skipped) and ends with a summary. While the replay runs, the dice,
+    the wild card, the power-ups (use and buy) and Abandon are locked, because the rolls are
+    already played on the server and the board on screen has not caught up. If the reply is lost,
+    the page re-reads the board from the server. The locks are checked by tests that read the
+    page source; no test drives the page in a browser.
+  - A finished square **flips over to show its part of a picture**, and the board leans back a few
+    degrees. This is CSS only. **The picture in the repository is a placeholder, not final art**
+    (`public/pictures/placeholder.svg`), and the board says so.
+  - The board shows **four named quarters** of sixteen squares each, counted by squares finished,
+    and a line **"Next treat in N squares"** for the power-ups the server already gives at 8, 16,
+    24, 32, 48 and 56 squares.
+  - A **"Copy result"** button copies the board as an emoji grid plus one line of text. A square
+    that is not finished is shown dark.
+  - The **otter pop-up** no longer blocks play. It is a small note near the top of the window that
+    takes no clicks and goes after two seconds; with the board scrolled under it, it sits over one
+    row for those two seconds. Before this, the next roll cancelled the timer that hid the
+    full-screen flash, so it could stay.
+  - The Gallery has a **"Mint to my wallet"** button on First Grid and Grid Master once collected.
+    A guest sees a line saying a wallet is needed. A mint whose last try failed says so and offers
+    "Ask again".
+  - How To Play has **"The Rules in Numbers"**: the dice chances, what a roll does, and the fixed
+    coin gift rule with the gift table read from `GET /api/vault/config` (which now also returns
+    the milestone list in force, whether coin gifts are switched on, and whether any of each coin
+    is left; a coin with none left is not listed).
+  - Text that described lucky drops, tournaments, ROLLS for levels 3 to 10, or every award as a
+    wallet NFT is corrected on the play, shop, tokenomics, gift, landing and how-to-play pages.
+  - Not built: ROLLS bought in the shop (switched off) are not kept apart from granted ROLLS, so
+    nothing in the code stops a bought roll counting toward a finished board.
 
 ## Right now *(as of 2026-11-15, except where a line gives a different date)*
 

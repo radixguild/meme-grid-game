@@ -1,10 +1,11 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_URL } from "@/lib/constants";
 import { useWallet } from "@/hooks/useWallet";
 import type { NftDef } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { apiFetch } from "@/lib/api";
+import { mintState, type UnlockedNft } from "@/lib/mint";
 
 const RARITY: Record<string, { label: string; text: string; border: string; tint: string; glow: string }> = {
   common: { label: "Common", text: "text-gray-300", border: "border-gray-600/50", tint: "bg-gray-500/10", glow: "" },
@@ -17,9 +18,12 @@ const RARITY: Record<string, { label: string; text: string; border: string; tint
 const RARITY_ORDER = ["common", "uncommon", "rare", "epic", "legendary", "mythic"];
 
 export default function GalleryPage() {
-  const { account } = useWallet();
+  const { account, isGuest } = useWallet();
   const [catalog, setCatalog] = useState<NftDef[]>([]);
-  const [unlocked, setUnlocked] = useState<Set<string>>(new Set());
+  const [mine, setMine] = useState<UnlockedNft[]>([]);
+  // "Mint to my wallet": the key being asked for, and what the server answered.
+  const [asking, setAsking] = useState<string | null>(null);
+  const [mintNote, setMintNote] = useState<{ key: string; text: string; ok: boolean } | null>(null);
   const [filter, setFilter] = useState<string>("all");
 
   useEffect(() => {
@@ -29,15 +33,58 @@ export default function GalleryPage() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
+  const loadMine = useCallback(() => {
     if (!account) return;
     apiFetch(`${API_URL}/nfts/${account}`)
       .then((r) => r.json())
       .then((data) => {
-        if (data.ok) setUnlocked(new Set(data.nfts.map((n: { nft_key: string }) => n.nft_key)));
+        if (data.ok) setMine(data.nfts);
       })
       .catch(() => {});
   }, [account]);
+
+  useEffect(() => {
+    setMine([]);
+    setMintNote(null);
+    loadMine();
+  }, [account, loadMine]);
+
+  const unlocked = useMemo(() => new Set(mine.map((n) => n.nft_key)), [mine]);
+  const mineByKey = useMemo(() => new Map(mine.map((n) => [n.nft_key, n])), [mine]);
+
+  // Nothing is minted unless the player presses this. The server checks the
+  // wallet session, that the award is unlocked and that it is a mintable kind;
+  // the page only shows what it answered.
+  const askMint = async (key: string) => {
+    if (!account || asking) return;
+    setAsking(key);
+    setMintNote(null);
+    try {
+      const res = await apiFetch(`${API_URL}/nfts/${account}/mint`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nft_key: key }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        setMintNote({
+          key,
+          ok: true,
+          text: data.status === "minted"
+            ? "Already in your wallet."
+            : `Queued. Mints are sent in order${typeof data.daily_cap === "number" ? `, up to ${data.daily_cap} a day across all players` : ""}, so it may not arrive today.`,
+        });
+        loadMine();
+      } else if (res.status === 401) {
+        setMintNote({ key, ok: false, text: "Your wallet sign-in is missing or has expired. Disconnect, connect your wallet again, then try once more." });
+      } else {
+        setMintNote({ key, ok: false, text: data.error ?? "Couldn't queue the mint." });
+      }
+    } catch {
+      setMintNote({ key, ok: false, text: "Couldn't reach the game server." });
+    }
+    setAsking(null);
+  };
 
   const filtered = filter === "all" ? catalog : catalog.filter((n) => n.rarity === filter);
   const ownedCount = useMemo(() => catalog.filter((n) => unlocked.has(n.key)).length, [catalog, unlocked]);
@@ -56,7 +103,11 @@ export default function GalleryPage() {
       <div className="mb-5">
         <h1 className="text-2xl font-bold neon-glow">NFT Gallery</h1>
         <p className="text-sm text-gray-400 mt-1">
-          Earn achievement NFTs by playing{obtainable.length ? ` — ${obtainable.length} to collect` : ""}.
+          Earn awards by playing{obtainable.length ? ` — ${obtainable.length} to collect` : ""}.
+        </p>
+        <p className="text-xs text-gray-500 mt-1">
+          Awards are records in the game. Two of them, First Grid and Grid Master, can also be
+          minted to your wallet as a collectible, and only when you ask.
         </p>
         {lockedForNow > 0 && (
           <p className="text-xs text-gray-500 mt-1">
@@ -126,10 +177,53 @@ export default function GalleryPage() {
               >
                 {owned ? "✓ Collected" : earnable ? "Locked" : "Not yet earnable"}
               </div>
+              <MintControl
+                state={owned && mineByKey.has(nft.key) ? mintState(mineByKey.get(nft.key)!) : nft.wallet_collectible ? "locked" : "app_only"}
+                isGuest={isGuest}
+                busy={asking === nft.key}
+                note={mintNote?.key === nft.key ? mintNote : null}
+                onAsk={() => { void askMint(nft.key); }}
+              />
             </div>
           );
         })}
       </div>
+    </div>
+  );
+}
+
+function MintControl({ state, isGuest, busy, note, onAsk }: {
+  state: "app_only" | "locked" | "minted" | "queued" | "can_ask" | "failed";
+  isGuest: boolean;
+  busy: boolean;
+  note: { text: string; ok: boolean } | null;
+  onAsk: () => void;
+}) {
+  if (state === "app_only") return null;
+  return (
+    <div className="mt-2 border-t border-gray-800/60 pt-2 text-[10px] leading-snug">
+      {state === "locked" && <span className="text-gray-500">Can be minted to a wallet once collected.</span>}
+      {state === "minted" && <span className="text-green-400">✓ In your wallet</span>}
+      {state === "queued" && <span className="text-cyan-400">Mint queued</span>}
+      {state === "failed" && !isGuest && (
+        <p className="mb-1 text-amber-400">The last try to mint this did not go through.</p>
+      )}
+      {(state === "can_ask" || state === "failed") && (
+        isGuest ? (
+          <span className="text-gray-500">Connect a wallet to mint this. Guest awards stay in the game.</span>
+        ) : (
+          <button
+            onClick={onAsk}
+            disabled={busy}
+            className="w-full rounded border border-purple-500/40 bg-purple-600/20 px-2 py-1.5 text-[11px] font-medium text-purple-200 hover:bg-purple-600/30 disabled:opacity-50"
+          >
+            {busy ? "Asking…" : state === "failed" ? "Ask again" : "Mint to my wallet"}
+          </button>
+        )
+      )}
+      {note && (
+        <p role="status" className={cn("mt-1", note.ok ? "text-cyan-300" : "text-amber-400")}>{note.text}</p>
+      )}
     </div>
   );
 }

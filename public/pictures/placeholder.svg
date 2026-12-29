@@ -1,0 +1,27 @@
+<svg viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Placeholder picture, not final art">
+  <!-- PLACEHOLDER. Not final art. The board picture is the owner's to make or choose.
+       Replace this file, or point BOARD_PICTURE in src/lib/game-config.ts at another one. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1140"/>
+      <stop offset="0.55" stop-color="#5b2a86"/>
+      <stop offset="1" stop-color="#f2793d"/>
+    </linearGradient>
+    <pattern id="stripes" width="40" height="40" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="20" height="40" fill="#ffffff" fill-opacity="0.05"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="800" fill="url(#sky)"/>
+  <circle cx="590" cy="250" r="110" fill="#ffe27a"/>
+  <circle cx="590" cy="250" r="150" fill="#ffe27a" fill-opacity="0.18"/>
+  <path d="M0 620 L140 430 L250 560 L390 360 L540 590 L660 470 L800 640 L800 800 L0 800 Z" fill="#2a1a5e"/>
+  <path d="M0 700 L180 560 L330 680 L480 540 L640 700 L800 600 L800 800 L0 800 Z" fill="#150d33"/>
+  <rect width="800" height="800" fill="url(#stripes)"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-weight="700" fill="#ffffff" text-anchor="middle">
+    <text x="400" y="130" font-size="84" fill-opacity="0.92">PLACEHOLDER</text>
+    <text x="400" y="420" font-size="84" fill-opacity="0.92">PLACEHOLDER</text>
+    <text x="400" y="710" font-size="84" fill-opacity="0.92">PLACEHOLDER</text>
+    <text x="400" y="770" font-size="30" fill-opacity="0.8">not final art</text>
+  </g>
+  <rect x="6" y="6" width="788" height="788" fill="none" stroke="#ffffff" stroke-opacity="0.5" stroke-width="12" stroke-dasharray="36 24"/>
+</svg>

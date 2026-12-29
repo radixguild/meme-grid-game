@@ -3,7 +3,10 @@ import { validateAddress, parseLimit } from "../middleware/validate";
 import { adminAuth } from "../middleware/admin-auth";
 import { requireAuth } from "../middleware/require-auth";
 import { getDb } from "../db/connection";
-import { getPendingRewards, getRewardHistory, isMilestone, REWARD_TRIGGERS, RETIRED_TRIGGERS } from "../game/rewards";
+import {
+  getPendingRewards, getRewardHistory, isMilestone, parseMilestones, rewardsEnabled,
+  REWARD_TRIGGERS, RETIRED_TRIGGERS,
+} from "../game/rewards";
 import { getAccountHoldings } from "../services/gateway";
 import { filterAllowedPrizeCollections } from "../services/prize-allowlist";
 import { refuseIfSigner, refuseIfHoldsCustodyBadge, type TreasuryRefusal } from "../services/treasury-guard";
@@ -28,12 +31,30 @@ router.get("/vault/balances", (_req, res) => {
 router.get("/vault/config", (_req, res) => {
   const db = getDb();
   const configs = db.prepare(`
-    SELECT token_name, trigger_type, enabled, milestone_config
-    FROM reward_config
-    WHERE enabled = 1 AND trigger_type = 'milestone'
-  `).all();
+    SELECT rc.token_name, rc.trigger_type, rc.enabled, rc.milestone_config,
+           COALESCE(vb.remaining, 0) AS remaining
+    FROM reward_config rc
+    LEFT JOIN vault_balances vb ON vb.token_name = rc.token_name
+    WHERE rc.enabled = 1 AND rc.trigger_type = 'milestone'
+    ORDER BY rc.token_name
+  `).all() as Array<{
+    token_name: string; trigger_type: string; enabled: number; milestone_config: string | null; remaining: number;
+  }>;
 
-  res.json({ ok: true, configs });
+  // `milestones` is the list the game applies: the stored one, or the built-in
+  // default when none is stored. `funded` is the same test checkMilestoneRewards
+  // makes before it accrues anything: some of the coin is left. A page that
+  // publishes the fixed gift table reads these, so it shows the rule in force,
+  // and only for a coin that can still be given.
+  res.json({
+    ok: true,
+    rewards_enabled: rewardsEnabled(),
+    configs: configs.map((c) => ({
+      ...c,
+      funded: c.remaining > 0,
+      milestones: parseMilestones(c.token_name, c.milestone_config),
+    })),
+  });
 });
 
 // GET /api/vault/rewards/:address — player's reward history

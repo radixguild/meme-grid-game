@@ -19,7 +19,7 @@ export interface RewardDrop {
  *
  * Default: enabled (backwards-compatible with existing deployments).
  */
-function rewardsEnabled(): boolean {
+export function rewardsEnabled(): boolean {
   return process.env.REWARDS_ENABLED !== "false";
 }
 
@@ -55,7 +55,7 @@ export function isMilestone(m: unknown): m is Milestone {
 
 /** Stored config → usable milestones. This runs inside the player's finishing
  *  roll, so a bad row is logged and skipped, never thrown. */
-function parseMilestones(tokenName: string, stored: string | null): Milestone[] {
+export function parseMilestones(tokenName: string, stored: string | null): Milestone[] {
   if (!stored) return DEFAULT_MILESTONES;
   let parsed: unknown;
   try {

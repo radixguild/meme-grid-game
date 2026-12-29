@@ -53,7 +53,7 @@ export default function PhaseBanner() {
         <span className="flex-1">
           <strong className="font-semibold">Phase 1:</strong>
           <span className="sm:hidden"> ROLLS live in your account here, not in your wallet.</span>
-          <span className="hidden sm:inline"> ROLLS is a balance in your account here, not a token in your wallet. Achievement NFTs you earn are minted to your wallet on Radix.</span>
+          <span className="hidden sm:inline"> ROLLS is a balance in your account here, not a token in your wallet. Awards are records in the game; two of them can be minted to your wallet when you ask.</span>
         </span>
         <button
           onClick={() => {

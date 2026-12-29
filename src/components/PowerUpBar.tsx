@@ -15,9 +15,12 @@ interface PowerUpBarProps {
   onUse: (type: string, row?: number, col?: number) => void;
   boardActive: boolean;
   onRefresh?: () => void;
+  /** True while "Play my rolls" is being replayed: nothing can be bought or used
+   *  from a board the page has not caught up with. */
+  locked?: boolean;
 }
 
-export default function PowerUpBar({ onUse, boardActive, onRefresh }: PowerUpBarProps) {
+export default function PowerUpBar({ onUse, boardActive, onRefresh, locked = false }: PowerUpBarProps) {
   const { account } = useWallet();
   const [inventory, setInventory] = useState<PowerUpInventory[]>([]);
   const [buying, setBuying] = useState<string | null>(null);
@@ -36,10 +39,11 @@ export default function PowerUpBar({ onUse, boardActive, onRefresh }: PowerUpBar
       .catch(() => {});
   }, [account]);
 
-  useEffect(() => { refreshInventory(); }, [refreshInventory]);
+  // On mount, and again when a replay ends: the batch may have picked some up.
+  useEffect(() => { if (!locked) refreshInventory(); }, [locked, refreshInventory]);
 
   const handleBuy = async (type: string) => {
-    if (!account || buying) return;
+    if (!account || buying || locked) return;
     setBuying(type);
     setFailure(null);
     try {
@@ -62,7 +66,7 @@ export default function PowerUpBar({ onUse, boardActive, onRefresh }: PowerUpBar
   };
 
   const handleUse = async (type: string) => {
-    if (!account || !boardActive || using) return;
+    if (!account || !boardActive || using || locked) return;
 
     setUsing(type);
     setFailure(null);
@@ -116,12 +120,12 @@ export default function PowerUpBar({ onUse, boardActive, onRefresh }: PowerUpBar
                 {hasItem && boardActive && (
                   <button
                     onClick={() => handleUse(pu.type)}
-                    disabled={isUsing}
+                    disabled={isUsing || locked}
                     aria-label={`Use ${pu.name} (${count} available)`}
                     className={cn(
                       "px-2.5 py-1 rounded text-[11px] font-medium border transition-all",
                       "bg-purple-600/20 border-purple-500/40 text-purple-300 hover:bg-purple-600/30",
-                      isUsing && "opacity-50"
+                      (isUsing || locked) && "opacity-50 cursor-not-allowed"
                     )}
                   >
                     {isUsing ? "..." : "Use"}
@@ -129,12 +133,12 @@ export default function PowerUpBar({ onUse, boardActive, onRefresh }: PowerUpBar
                 )}
                 <button
                   onClick={() => handleBuy(pu.type)}
-                  disabled={isBuying}
+                  disabled={isBuying || locked}
                   aria-label={`Buy ${pu.name} for ${pu.cost} ROLLS — ${pu.description}`}
                   className={cn(
                     "px-2.5 py-1 rounded text-[11px] font-medium border transition-all",
                     "bg-[var(--bg-card)] border-gray-700/40 text-gray-400 hover:border-gray-500 hover:text-gray-300",
-                    isBuying && "opacity-50"
+                    (isBuying || locked) && "opacity-50 cursor-not-allowed"
                   )}
                 >
                   {/* Was `${pu.cost}M` — an "M" for the currency this game stopped

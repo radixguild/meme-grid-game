@@ -32,7 +32,7 @@ export default function Home() {
             <span className="text-transparent bg-clip-text bg-gradient-to-r from-purple-400 via-cyan-400 to-green-400">GRID</span>
           </h1>
           <p className="text-base sm:text-lg text-gray-400 max-w-lg mx-auto leading-relaxed">
-            Roll the dice. Complete the grid. Earn ROLLS and collect legendary NFTs.
+            Roll the dice. Complete the grid. Uncover the picture and collect awards.
           </p>
         </div>
 
@@ -79,9 +79,10 @@ export default function Home() {
         <div className="grid grid-cols-3 gap-8 text-center">
           <Stat value={stats.players} label="Players" color="text-green-400" />
           <Stat value={stats.boards} label="Grids Done" color="text-cyan-400" />
-          {/* Earnable NFTs, not catalog size — 10 of the 23 listed are not
-              implemented yet. See OBTAINABLE_NFT_COUNT in lib/constants.ts. */}
-          <Stat value={OBTAINABLE_NFT_COUNT} label="NFTs" color="text-purple-400" />
+          {/* Earnable awards, not catalog size — 10 of the 23 listed are not
+              implemented yet. See OBTAINABLE_NFT_COUNT in lib/constants.ts. Awards
+              are records in the game; two of them can be minted to a wallet. */}
+          <Stat value={OBTAINABLE_NFT_COUNT} label="Awards" color="text-purple-400" />
         </div>
       </div>
 
@@ -93,14 +94,14 @@ export default function Home() {
         <div className="max-w-4xl mx-auto grid grid-cols-1 sm:grid-cols-3 gap-6">
           <FeatureCard
             emoji="🎲"
-            title="Roll & Win"
+            title="Roll & Reveal"
             description={`Roll the dice, complete the 8x8 grid. ${CELL_TYPE_COUNT} cell types with unique rewards — every roll gives XP.`}
             color="from-green-500/10 to-green-500/5"
             border="border-green-500/20"
           />
           <FeatureCard
             emoji="💎"
-            title="Combos & Jackpots"
+            title="Combos & Lines"
             description="Complete rows, columns, diagonals for combo multipliers up to x4. Chase the BLACKOUT for +500 points!"
             color="from-yellow-500/10 to-yellow-500/5"
             border="border-yellow-500/20"
@@ -108,7 +109,7 @@ export default function Home() {
           <FeatureCard
             emoji="🏆"
             title="Level Up & Collect"
-            description={`10 levels from Normie to Meme Lord. ${OBTAINABLE_NFT_COUNT} earnable NFTs across 6 rarities. Daily streaks that unlock power-ups.`}
+            description={`10 levels from Normie to Meme Lord. ${OBTAINABLE_NFT_COUNT} earnable awards across 6 rarities. Daily streaks that unlock power-ups.`}
             color="from-purple-500/10 to-purple-500/5"
             border="border-purple-500/20"
           />
@@ -125,7 +126,7 @@ export default function Home() {
             <Step num={3} text={`Start a board (${BOARD_COST_LABEL})`} />
             <Step num={4} text="Roll dice to hit cells (1 ROLLS)" />
             <Step num={5} text="Complete lines for combos" />
-            <Step num={6} text="Level up + unlock NFTs" />
+            <Step num={6} text="Level up + unlock awards" />
           </div>
           <div className="text-center mt-4">
             <Link href="/how-to-play" className="text-xs text-green-400 hover:text-green-300 transition-colors">
