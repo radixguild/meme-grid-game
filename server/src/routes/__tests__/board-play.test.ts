@@ -266,7 +266,11 @@ describe("Play my rolls", () => {
     await startBoard();
     setBalance(60);
     getDb().prepare("INSERT INTO powerups (radix_address, powerup_type, quantity) VALUES (?, 'row_bomb', 3)").run(ADDR);
-    const res = await play();
+    // Thirty rolls cannot finish 64 squares, so the board is still active below.
+    // (With every roll played, the level 2 bonus sometimes carried the batch to
+    // the end of the board, and there was no active board left to read.)
+    const res = await play({ max_rolls: 30 });
+    assert.equal(res.body.summary.board_completed, false);
     const bombs = getDb()
       .prepare("SELECT quantity FROM powerups WHERE radix_address = ? AND powerup_type = 'row_bomb'")
       .get(ADDR) as { quantity: number };
