@@ -64,7 +64,8 @@ router.post(
     }
     const result = requestWalletMint(address, nftKey);
     if (!result.ok) {
-      res.status(result.code === "not_unlocked" ? 409 : 400).json(result);
+      const status = result.code === "asked_today" ? 429 : result.code === "not_unlocked" ? 409 : 400;
+      res.status(status).json(result);
       return;
     }
     res.json({ ...result, daily_cap: getMintDailyCap().limit });

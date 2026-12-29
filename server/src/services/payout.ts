@@ -212,7 +212,18 @@ export interface ExpectedDeposit {
 
 export type PayoutCheck =
   | { ok: true; deposits_checked: number; unchecked_tokens: string[] }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      /**
+       * Set only when the transaction committed but some players were not paid
+       * in it. Every reward the transaction did not pay, and every reward it
+       * did pay (a reward of a coin with no resource on record is in neither:
+       * it could not be checked).
+       */
+      unpaid_reward_ids?: number[];
+      paid_reward_ids?: number[];
+    };
 
 const DECIMAL_SCALE = 10n ** 18n;
 
@@ -224,7 +235,9 @@ const DECIMAL_SCALE = 10n ** 18n;
  *   2. For each expected deposit with a resource on record, the account's net
  *      change of that resource in this transaction is at least the amount.
  *      This matters because the payout manifest refunds a refused deposit: the
- *      transaction still commits, and that player has not been paid.
+ *      transaction still commits, and that player has not been paid. Every
+ *      expected deposit is checked before the answer is given, so a refusal
+ *      names every player who was not paid and lists the rewards that were.
  *   3. A coin with no resource on record cannot be checked; it is reported in
  *      `unchecked_tokens` and rule 1 is all that stands behind it.
  */
@@ -245,6 +258,8 @@ export function evaluatePayoutTransaction(txDetails: any, expected: ExpectedDepo
     return { ok: false, error: "the Gateway reply has no balance changes, so the deposits cannot be confirmed" };
   }
 
+  const unpaid: ExpectedDeposit[] = [];
+  const paid: ExpectedDeposit[] = [];
   for (const want of checkable) {
     let got = 0n;
     for (const c of changes) {
@@ -254,14 +269,21 @@ export function evaluatePayoutTransaction(txDetails: any, expected: ExpectedDepo
       got += d;
     }
     const need = (BigInt(want.units) * DECIMAL_SCALE) / BigInt(UNIT);
-    if (got < need) {
-      return {
-        ok: false,
-        error:
-          `reward ${want.reward_ids.join(", ")}: the transaction did not deposit ${formatUnits(want.units)} ` +
-          `${want.token_name} to ${want.address} (a refused deposit is refunded to the prize account)`,
-      };
-    }
+    (got < need ? unpaid : paid).push(want);
+  }
+  if (unpaid.length > 0) {
+    const ids = (list: ExpectedDeposit[]) => list.flatMap((e) => e.reward_ids).sort((a, b) => a - b);
+    return {
+      ok: false,
+      error:
+        `the transaction did not pay ${unpaid.length} of ${checkable.length} expected deposits ` +
+        "(a refused deposit is refunded to the prize account): " +
+        unpaid
+          .map((e) => `reward ${e.reward_ids.join(", ")}: ${formatUnits(e.units)} ${e.token_name} to ${e.address}`)
+          .join("; "),
+      unpaid_reward_ids: ids(unpaid),
+      paid_reward_ids: ids(paid),
+    };
   }
   return { ok: true, deposits_checked: checkable.length, unchecked_tokens: unchecked };
 }

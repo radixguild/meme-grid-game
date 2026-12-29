@@ -14,6 +14,8 @@ import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
 const ADDR = MAINNET_ACCOUNTS[0];
 const OTHER = MAINNET_ACCOUNTS[1];
+const THIRD = MAINNET_ACCOUNTS[2];
+const FOURTH = MAINNET_ACCOUNTS[3];
 const GUEST = "guest_abcdefgh1234";
 const TX = `txid_rdx1${"q".repeat(58)}`;
 const OTHER_TX = `txid_rdx1${"p".repeat(58)}`;
@@ -254,7 +256,9 @@ describe("admin task grants and sent rewards", () => {
     gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "125"]]);
     const refused = await markSent([mine, mine2, theirs], TX);
     assert.equal(refused.status, 409);
-    assert.match(refused.body.error, new RegExp(`reward ${theirs}: the transaction did not deposit 100 DAN`));
+    assert.match(refused.body.error, new RegExp(`did not pay 1 of 2 expected deposits.*reward ${theirs}: 100 DAN to ${OTHER}`));
+    assert.deepEqual(refused.body.unpaid_reward_ids, [theirs]);
+    assert.deepEqual(refused.body.recordable_ids, [mine, mine2]);
     assert.equal(statusOf(mine).status, "pending", "all or nothing");
 
     // The players who were paid can be recorded; the refused one stays owed.
@@ -267,6 +271,60 @@ describe("admin task grants and sent rewards", () => {
     assert.equal((await markSent([theirs], OTHER_TX)).status, 409);
     gatewayReply = () => committed([[OTHER, DAN_RESOURCE, "100"]]);
     assert.equal((await markSent([theirs], OTHER_TX)).status, 200);
+  });
+
+  it("a partly refused batch names every unpaid player, and the ids it lists as recordable do record", async () => {
+    recordResource();
+    const paidA = addReward(ADDR, 100);
+    const unpaidB = addReward(OTHER, 100);
+    const unpaidC = addReward(THIRD, 50);
+    const paidC2 = addReward(FOURTH, 10);
+
+    // Two of four deposits were refused and refunded.
+    gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "100"], [FOURTH, DAN_RESOURCE, "10"]]);
+    const refused = await markSent([paidA, unpaidB, unpaidC, paidC2], TX);
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error, /did not pay 2 of 4 expected deposits/);
+    assert.match(refused.body.error, new RegExp(`reward ${unpaidB}: 100 DAN to ${OTHER}`));
+    assert.match(refused.body.error, new RegExp(`reward ${unpaidC}: 50 DAN to ${THIRD}`));
+    assert.deepEqual(refused.body.unpaid_reward_ids, [unpaidB, unpaidC]);
+    assert.deepEqual(refused.body.recordable_ids, [paidA, paidC2]);
+    for (const id of [paidA, unpaidB, unpaidC, paidC2]) assert.equal(statusOf(id).status, "pending");
+
+    const recorded = await markSent(refused.body.recordable_ids, TX);
+    assert.equal(recorded.status, 200);
+    assert.equal(recorded.body.marked, 2);
+    assert.equal(statusOf(unpaidB).status, "pending");
+    assert.equal(statusOf(unpaidC).status, "pending");
+
+    // What is still owed is exactly the unpaid pair: the next sheet pays nobody twice.
+    const owed = await call("GET", "/admin/rewards/pending");
+    const owedIds = owed.body.players.flatMap((p: any) => p.rewards.map((r: any) => r.id)).sort((a: number, b: number) => a - b);
+    assert.deepEqual(owedIds, [unpaidB, unpaidC]);
+  });
+
+  it("two coin names on one resource are added together: one deposit cannot stand for both", async () => {
+    recordResource();
+    getDb()
+      .prepare("INSERT INTO vault_balances (token_name, token_resource, total_deposited) VALUES ('DAN2', ?, 1000)")
+      .run(DAN_RESOURCE);
+    const dan = addReward(ADDR, 100);
+    const dan2 = Number(
+      getDb()
+        .prepare(
+          "INSERT INTO reward_history (radix_address, token_name, amount, trigger_type) VALUES (?, 'DAN2', 100, 'milestone')"
+        )
+        .run(ADDR).lastInsertRowid
+    );
+
+    gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "100"]]);
+    const half = await markSent([dan, dan2], TX);
+    assert.equal(half.status, 409, "100 arrived; 200 of this resource is owed");
+    assert.deepEqual(half.body.unpaid_reward_ids, [dan, dan2]);
+    assert.equal(statusOf(dan).status, "pending");
+
+    gatewayReply = () => committed([[ADDR, DAN_RESOURCE, "200"]]);
+    assert.equal((await markSent([dan, dan2], TX)).status, 200);
   });
 
   it("one transaction cannot be recorded twice for the same coins in two calls", async () => {

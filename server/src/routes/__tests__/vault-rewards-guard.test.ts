@@ -5,10 +5,12 @@ process.env.ADMIN_TOKEN = "test-admin-token";
 import { describe, it, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import fs from "node:fs";
+import path from "node:path";
 import type { createApp as CreateApp } from "../../app";
 import { getDb, closeDb } from "../../db/connection";
 import { runMigrations } from "../../db/migrations/runner";
-import { checkMilestoneRewards, distributeTournamentPrizes } from "../../game/rewards";
+import { checkMilestoneRewards } from "../../game/rewards";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
 const ADDR = MAINNET_ACCOUNTS[0];
@@ -115,18 +117,74 @@ describe("coin rewards: config validation and guests", () => {
     assert.equal(remaining(), 900);
   });
 
-  it("a guest takes no tournament place", () => {
+  it("setup refuses tournament: no coin depends on a leaderboard place", async () => {
+    const res = await post({ token_name: "DAN", trigger_type: "tournament", tournament_pool_pct: 0.5 });
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as any).error, /retired/);
+    const rows = getDb().prepare("SELECT COUNT(*) AS n FROM reward_config").get() as { n: number };
+    assert.equal(rows.n, 0);
+  });
+
+  it("the tournament run is refused and accrues nothing, even with a stored row and a ranked wallet", async () => {
     configure("tournament", null);
     const db = getDb();
-    for (const [address, xp] of [[GUEST, 900], [ADDR, 100]] as const) {
-      db.prepare("INSERT INTO players (radix_address) VALUES (?)").run(address);
-      const board = db.prepare("INSERT INTO boards (radix_address, grid) VALUES (?, '[]')").run(address);
-      db.prepare(
-        `INSERT INTO rolls (board_id, radix_address, cell_row, cell_col, cell_type, old_hits, new_hits, xp_earned)
-         VALUES (?, ?, 0, 0, 'normal', 0, 1, ?)`
-      ).run(board.lastInsertRowid, address, xp);
-    }
-    assert.equal(distributeTournamentPrizes("w").length, 1);
-    assert.deepEqual(db.prepare("SELECT radix_address AS a FROM reward_history").all(), [{ a: ADDR }]);
+    db.prepare("INSERT INTO players (radix_address) VALUES (?)").run(ADDR);
+    const board = db.prepare("INSERT INTO boards (radix_address, grid) VALUES (?, '[]')").run(ADDR);
+    db.prepare(
+      `INSERT INTO rolls (board_id, radix_address, cell_row, cell_col, cell_type, old_hits, new_hits, xp_earned)
+       VALUES (?, ?, 0, 0, 'normal', 0, 1, 900)`
+    ).run(board.lastInsertRowid, ADDR);
+
+    const res = await fetch(`${baseUrl}/api/vault/tournament`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-admin-token": "test-admin-token",
+        "x-forwarded-for": `10.1.2.${++ip}`,
+      },
+      body: JSON.stringify({ week_label: "w" }),
+    });
+    assert.equal(res.status, 410);
+    assert.match(((await res.json()) as any).error, /retired/);
+    assert.deepEqual(db.prepare("SELECT id FROM reward_history").all(), []);
+    assert.equal(remaining(), 1000);
+  });
+
+  it("a tournament row left in the table is not published", async () => {
+    configure("tournament", null);
+    configure("milestone", '[{"boards":1,"amount":100}]');
+    const res = await fetch(`${baseUrl}/api/vault/config`, { headers: { "x-forwarded-for": `10.1.3.${++ip}` } });
+    const body = (await res.json()) as any;
+    assert.deepEqual(body.configs.map((c: any) => c.trigger_type), ["milestone"]);
+    assert.ok(!("tournament_splits" in body.configs[0]));
+  });
+
+  it("only the milestone rule writes a coin gift: every reward_history insert in src is a milestone", () => {
+    const root = path.resolve(__dirname, "../..");
+    const hits: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "__tests__" && entry.name !== "node_modules") walk(full);
+        } else if (entry.name.endsWith(".ts") && /INSERT INTO reward_history/.test(fs.readFileSync(full, "utf8"))) {
+          hits.push(path.relative(root, full));
+        }
+      }
+    };
+    walk(root);
+    assert.deepEqual(hits, [path.join("game", "rewards.ts")]);
+    const src = fs.readFileSync(path.join(root, "game", "rewards.ts"), "utf8");
+    assert.equal(src.match(/INSERT INTO reward_history/g)?.length, 1);
+    assert.match(src, /VALUES \(\?, \?, \?, 'milestone', \?, \?, 'pending'\)/);
+  });
+
+  it("a gift is the published amount, or what is left of the coin if that is less", () => {
+    configure("milestone", '[{"boards":1,"amount":100}]');
+    getDb().prepare("UPDATE vault_balances SET total_deposited = 40 WHERE token_name = 'DAN'").run();
+    const drops = checkMilestoneRewards(ADDR, 1, 1);
+    assert.equal(drops.length, 1);
+    assert.equal(drops[0].amount, 40);
+    assert.equal(remaining(), 0);
   });
 });

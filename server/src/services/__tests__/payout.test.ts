@@ -12,7 +12,7 @@ import {
   toUnits,
   type ExpectedDeposit,
 } from "../payout";
-import { describeSheet, parseArgs } from "../../tools/payout-sheet";
+import { describeSheet, parseArgs, readNetwork } from "../../tools/payout-sheet";
 import type { OwedPlayer, OwedReward } from "../../db/queries/admin-rewards";
 import { MAINNET_ACCOUNTS, STOKENET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
@@ -244,6 +244,23 @@ describe("payout-sheet arguments", () => {
   });
 });
 
+describe("payout-sheet network", () => {
+  it("takes mainnet or stokenet from the environment it is given, and nothing else", () => {
+    assert.equal(readNetwork({ RADIX_NETWORK: "mainnet" }), "mainnet");
+    assert.equal(readNetwork({ RADIX_NETWORK: " Stokenet " }), "stokenet");
+    for (const bad of [undefined, "", "main", "mainnet2", "localnet"]) {
+      assert.throws(() => readNetwork({ RADIX_NETWORK: bad }), /mainnet or stokenet/, String(bad));
+    }
+  });
+
+  it("the printed summary says to record before the sheet is run again", async () => {
+    const sheet = await sheetFor([player(ALICE, [reward("DAN", 100, 40)])]);
+    assert.match(describeSheet(sheet, "mainnet").join("\n"), /BEFORE running this sheet again/);
+    const empty = await sheetFor([]);
+    assert.doesNotMatch(describeSheet(empty, "mainnet").join("\n"), /BEFORE running/);
+  });
+});
+
 describe("evaluatePayoutTransaction", () => {
   const want = (address: string, units: number, resource: string | null = DAN, token = "DAN"): ExpectedDeposit => ({
     address,
@@ -294,8 +311,30 @@ describe("evaluatePayoutTransaction", () => {
     for (const changes of cases) {
       const res = evaluatePayoutTransaction(tx("CommittedSuccess", changes), [want(ALICE, 100_000_000)]);
       assert.equal(res.ok, false, JSON.stringify(changes));
-      if (!res.ok) assert.match(res.error, /did not deposit 100 DAN/);
+      if (!res.ok) {
+        assert.match(res.error, /did not pay 1 of 1 expected deposits/);
+        assert.match(res.error, new RegExp(`reward 1: 100 DAN to ${ALICE}`));
+        assert.deepEqual(res.unpaid_reward_ids, [1]);
+        assert.deepEqual(res.paid_reward_ids, []);
+      }
     }
+  });
+
+  it("checks every expected deposit before it answers: all the unpaid are named, and the paid are listed", () => {
+    const expected: ExpectedDeposit[] = [
+      { ...want(ALICE, 100_000_000), reward_ids: [4] },
+      { ...want(BOB, 50_000_000), reward_ids: [2, 9] },
+      { ...want(PRIZE, 10_000_000, FOX, "FOX"), reward_ids: [7] },
+      { ...want(BOB, 1_000_000, null, "PEPE"), reward_ids: [8] },
+    ];
+    const res = evaluatePayoutTransaction(tx("CommittedSuccess", [[ALICE, DAN, "100"]]), expected);
+    assert.equal(res.ok, false);
+    if (res.ok) return;
+    assert.match(res.error, /did not pay 2 of 3 expected deposits/);
+    assert.match(res.error, new RegExp(`reward 2, 9: 50 DAN to ${BOB}`));
+    assert.match(res.error, new RegExp(`reward 7: 10 FOX to ${PRIZE}`));
+    assert.deepEqual(res.unpaid_reward_ids, [2, 7, 9]);
+    assert.deepEqual(res.paid_reward_ids, [4], "the unchecked coin's reward 8 is in neither list");
   });
 
   it("refuses when the reply carries no readable balance changes", () => {

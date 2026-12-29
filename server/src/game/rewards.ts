@@ -70,10 +70,21 @@ function parseMilestones(tokenName: string, stored: string | null): Milestone[] 
   return valid;
 }
 
-// Lucky drops are retired. A coin gift is fixed and published: it depends on how
-// many boards a wallet has finished (the `milestone` rule below), never on a
-// dice result or any other random draw. A `lucky_drop` row left in
+// Lucky drops and the weekly tournament are retired. A coin gift is fixed and
+// published: it depends on how many boards a wallet has finished (the
+// `milestone` rule below), never on a dice result, a random draw or a place on
+// a leaderboard. The amount is the published one, or what is left of the loaded
+// coin if that is less. A `lucky_drop` or `tournament` row left in
 // `reward_config` is ignored, and POST /api/vault/setup refuses new ones.
+
+/** The only rule that can accrue a coin gift. */
+export const REWARD_TRIGGERS = ["milestone"] as const;
+
+/** Rules that used to exist. Setup refuses them by name with a reason. */
+export const RETIRED_TRIGGERS: Record<string, string> = {
+  lucky_drop: "lucky_drop is retired: coin gifts are fixed per finished board. Use trigger_type milestone.",
+  tournament: "tournament is retired: coin gifts do not depend on a leaderboard place. Use trigger_type milestone.",
+};
 
 /**
  * Check and award milestone rewards on board completion.
@@ -124,88 +135,6 @@ export function checkMilestoneRewards(address: string, totalBoards: number, boar
       amount,
       trigger_type: "milestone",
       trigger_detail: `${totalBoards} boards`,
-    });
-  }
-
-  return drops;
-}
-
-/**
- * Calculate tournament prizes from weekly leaderboard.
- * Returns prize allocations but does NOT distribute yet (admin triggers this).
- */
-export function calculateTournamentPrizes(): Array<{ address: string; token_name: string; amount: number; rank: number }> {
-  const db = getDb();
-  const prizes: Array<{ address: string; token_name: string; amount: number; rank: number }> = [];
-
-  const configs = db.prepare(`
-    SELECT rc.*, vb.remaining
-    FROM reward_config rc
-    JOIN vault_balances vb ON vb.token_name = rc.token_name
-    WHERE rc.trigger_type = 'tournament'
-      AND rc.enabled = 1
-      AND vb.remaining > 0
-  `).all() as any[];
-
-  // Get top 3 players by XP this week
-  const weekAgo = Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60;
-  const topPlayers = db.prepare(`
-    SELECT radix_address, SUM(xp_earned) as weekly_xp
-    FROM rolls
-    WHERE created_at > ? AND radix_address LIKE 'account!_%' ESCAPE '!'
-    GROUP BY radix_address
-    ORDER BY weekly_xp DESC
-    LIMIT 3
-  `).all(weekAgo) as any[];
-
-  if (topPlayers.length === 0) return prizes;
-
-  for (const config of configs) {
-    const poolPct = config.tournament_pool_pct ?? 0.1;
-    const pool = config.remaining * poolPct;
-    const splits = JSON.parse(config.tournament_splits || "[50, 30, 20]");
-
-    for (let i = 0; i < Math.min(topPlayers.length, splits.length); i++) {
-      const amount = Math.round(pool * (splits[i] / 100) * 100) / 100;
-      if (amount <= 0) continue;
-
-      prizes.push({
-        address: topPlayers[i].radix_address,
-        token_name: config.token_name,
-        amount,
-        rank: i + 1,
-      });
-    }
-  }
-
-  return prizes;
-}
-
-/**
- * Execute tournament distribution — records rewards and deducts from vault.
- */
-export function distributeTournamentPrizes(weekLabel: string): RewardDrop[] {
-  if (!rewardsEnabled()) return [];
-  const db = getDb();
-  const prizes = calculateTournamentPrizes();
-  const drops: RewardDrop[] = [];
-
-  for (const prize of prizes) {
-    db.prepare(`
-      INSERT INTO reward_history (radix_address, token_name, amount, trigger_type, trigger_detail, status)
-      VALUES (?, ?, ?, 'tournament', ?, 'pending')
-    `).run(prize.address, prize.token_name, prize.amount, `${weekLabel} #${prize.rank}`);
-
-    db.prepare(`
-      UPDATE vault_balances SET total_distributed = total_distributed + ?, updated_at = strftime('%s','now')
-      WHERE token_name = ?
-    `).run(prize.amount, prize.token_name);
-
-    drops.push({
-      token_name: prize.token_name,
-      amount: prize.amount,
-      trigger_type: "tournament",
-      trigger_detail: `${weekLabel} #${prize.rank}`,
     });
   }
 
