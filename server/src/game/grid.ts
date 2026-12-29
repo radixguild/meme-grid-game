@@ -28,14 +28,20 @@ export const CELL_TYPES: Record<CellType, CellConfig> = {
   wild: { emoji: "\ud83c\udccf", weight: 8, reward: 15, xp: 10, description: "Wild card \u2014 choose a cell" },
   rug_pull: { emoji: "\ud83d\udc80", weight: 10, reward: -15, xp: 5, description: "Rug pull! Lose score" },
   pepe_bonus: { emoji: "\ud83d\udc38", weight: 8, reward: 10, xp: 25, description: "Pepe bonus \u2014 extra XP" },
-  otter: { emoji: "\ud83e\udda6", weight: 5, reward: 15, xp: 30, description: "Purple otter \u2014 Radix mascot bonus" },
+  otter: { emoji: "\ud83e\udda6", weight: 0, reward: 15, xp: 30, description: "Purple otter \u2014 Radix mascot bonus" },
   diamond: { emoji: "\ud83d\udc8e", weight: 4, reward: 30, xp: 50, description: "Diamond jackpot!" },
   moon: { emoji: "\ud83c\udf19", weight: 3, reward: 50, xp: 100, description: "Moon \u2014 huge XP + NFT chance" },
 };
 
-// Pre-compute weighted pool for O(1) picks
+/** Otter squares on every board. The otter is placed, not drawn by weight. */
+export const OTTERS_PER_BOARD = 1;
+
+// Pre-compute weighted pool for O(1) picks. The otter is left out: its weight
+// in CELL_TYPES is not used, because generateGrid places exactly
+// OTTERS_PER_BOARD of them after the other squares are drawn.
 const WEIGHT_POOL: CellType[] = [];
 for (const [type, cfg] of Object.entries(CELL_TYPES)) {
+  if (type === "otter") continue;
   for (let i = 0; i < cfg.weight; i++) WEIGHT_POOL.push(type as CellType);
 }
 
@@ -82,6 +88,11 @@ export const GRID_SIZE = 8;
  * CSPRNG (./secure-random), so a layout cannot be predicted from earlier draws.
  * With a `seed` (see `getDailySeed()`), generation is fully
  * deterministic: the same seed always produces the same grid, cell for cell.
+ *
+ * Every board holds exactly OTTERS_PER_BOARD otter square. All 64 squares are
+ * drawn first from the pool without the otter, then one position is drawn from
+ * the same random source and becomes the otter. It keeps the threshold that
+ * square was dealt, so the number of rolls a board takes is unchanged.
  */
 export function generateGrid(seed?: number): Cell[][] {
   const rand = seed === undefined ? randomUnit : mulberry32(seed);
@@ -97,6 +108,14 @@ export function generateGrid(seed?: number): Cell[][] {
       });
     }
     grid.push(row);
+  }
+  const cells = GRID_SIZE * GRID_SIZE;
+  for (let placed = 0; placed < OTTERS_PER_BOARD; ) {
+    const at = Math.min(cells - 1, Math.floor(rand() * cells));
+    const cell = grid[Math.floor(at / GRID_SIZE)][at % GRID_SIZE];
+    if (cell.type === "otter") continue;
+    cell.type = "otter";
+    placed++;
   }
   return grid;
 }

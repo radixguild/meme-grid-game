@@ -21,19 +21,25 @@ const PLAYER = MAINNET_ACCOUNTS[0];
 const DAY_1 = new Date("2026-11-20T23:59:30Z");
 const DAY_2 = new Date("2026-11-21T00:00:30Z");
 
-/** Seed N unlocks for PLAYER and queue a mint for each, oldest first. */
+// Only the wallet collectibles can be queued, so N mints are spread over
+// players: each player can hold one unlock of each kind.
+const KINDS = ["first_grid", "ten_grids"] as const;
+
+/** Seed N unlocks and queue a mint for each, oldest first. */
 function seedQueue(n: number): number[] {
   const db = getDb();
-  db.prepare("INSERT OR IGNORE INTO players (radix_address) VALUES (?)").run(PLAYER);
   const ids: number[] = [];
   for (let i = 0; i < n; i++) {
+    const player = MAINNET_ACCOUNTS[Math.floor(i / KINDS.length)];
+    const key = KINDS[i % KINDS.length];
+    db.prepare("INSERT OR IGNORE INTO players (radix_address) VALUES (?)").run(player);
     const unlock = db
       .prepare(
         `INSERT INTO nft_unlocks (radix_address, nft_key, nft_name, rarity, unlocked_via)
          VALUES (?, ?, ?, 'common', 'test')`,
       )
-      .run(PLAYER, `test_nft_${i}`, `Test NFT ${i}`);
-    ids.push(queueNftMint(Number(unlock.lastInsertRowid), PLAYER, `test_nft_${i}`, `Test NFT ${i}`, "common"));
+      .run(player, key, `Test NFT ${i}`);
+    ids.push(queueNftMint(Number(unlock.lastInsertRowid), player, key, `Test NFT ${i}`, "common"));
   }
   return ids;
 }

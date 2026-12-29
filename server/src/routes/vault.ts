@@ -3,7 +3,7 @@ import { validateAddress, parseLimit } from "../middleware/validate";
 import { adminAuth } from "../middleware/admin-auth";
 import { requireAuth } from "../middleware/require-auth";
 import { getDb } from "../db/connection";
-import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone, isDropConfig } from "../game/rewards";
+import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone } from "../game/rewards";
 import { getAccountHoldings } from "../services/gateway";
 import { filterAllowedPrizeCollections } from "../services/prize-allowlist";
 import { refuseIfSigner, refuseIfHoldsCustodyBadge, type TreasuryRefusal } from "../services/treasury-guard";
@@ -22,13 +22,14 @@ router.get("/vault/balances", (_req, res) => {
   res.json({ ok: true, balances });
 });
 
-// GET /api/vault/config — public reward config
+// GET /api/vault/config — public reward config. Lucky drops are retired
+// (game/rewards.ts), so a stored lucky_drop row is not listed.
 router.get("/vault/config", (_req, res) => {
   const db = getDb();
   const configs = db.prepare(`
-    SELECT token_name, trigger_type, enabled, drop_chance, drop_min, drop_max, milestone_config, tournament_splits
+    SELECT token_name, trigger_type, enabled, milestone_config, tournament_splits
     FROM reward_config
-    WHERE enabled = 1
+    WHERE enabled = 1 AND trigger_type != 'lucky_drop'
   `).all();
 
   res.json({ ok: true, configs });
@@ -86,13 +87,21 @@ router.post("/vault/deposit", adminAuth, (req, res) => {
 
 // POST /api/vault/setup — admin: configure reward triggers for a token
 router.post("/vault/setup", adminAuth, (req, res) => {
-  const { token_name, trigger_type, drop_chance, drop_min, drop_max, milestone_config, tournament_pool_pct, tournament_splits } = req.body;
+  const { token_name, trigger_type, milestone_config, tournament_pool_pct, tournament_splits } = req.body;
   if (!token_name || !trigger_type) {
     res.status(400).json({ ok: false, error: "token_name and trigger_type required" });
     return;
   }
 
-  const validTriggers = ["lucky_drop", "milestone", "tournament"];
+  if (trigger_type === "lucky_drop") {
+    res.status(400).json({
+      ok: false,
+      error: "lucky_drop is retired: coin gifts are fixed per finished board. Use trigger_type milestone.",
+    });
+    return;
+  }
+
+  const validTriggers = ["milestone", "tournament"];
   if (!validTriggers.includes(trigger_type)) {
     res.status(400).json({ ok: false, error: `trigger_type must be one of: ${validTriggers.join(", ")}` });
     return;
@@ -111,41 +120,20 @@ router.post("/vault/setup", adminAuth, (req, res) => {
 
   const db = getDb();
 
-  // Check what the row will hold: an omitted field keeps its stored value.
-  const stored = db
-    .prepare("SELECT drop_chance, drop_min, drop_max FROM reward_config WHERE token_name = ? AND trigger_type = ?")
-    .get(token_name, trigger_type) as { drop_chance: unknown; drop_min: unknown; drop_max: unknown } | undefined;
-  if (
-    !isDropConfig(
-      drop_chance ?? stored?.drop_chance ?? 0.15,
-      drop_min ?? stored?.drop_min ?? 1,
-      drop_max ?? stored?.drop_max ?? 10
-    )
-  ) {
-    res.status(400).json({
-      ok: false,
-      error: "drop_chance must be a number from 0 to 1, and drop_min and drop_max positive numbers with drop_min <= drop_max",
-    });
-    return;
-  }
-
+  // The drop_* columns belonged to lucky drops. Nothing reads them now, so
+  // they are left at the table's defaults.
   db.prepare(`
-    INSERT INTO reward_config (token_name, trigger_type, drop_chance, drop_min, drop_max, milestone_config, tournament_pool_pct, tournament_splits)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO reward_config (token_name, trigger_type, milestone_config, tournament_pool_pct, tournament_splits)
+    VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(token_name, trigger_type) DO UPDATE SET
-      drop_chance = COALESCE(?, drop_chance),
-      drop_min = COALESCE(?, drop_min),
-      drop_max = COALESCE(?, drop_max),
       milestone_config = COALESCE(?, milestone_config),
       tournament_pool_pct = COALESCE(?, tournament_pool_pct),
       tournament_splits = COALESCE(?, tournament_splits)
   `).run(
     token_name, trigger_type,
-    drop_chance ?? 0.15, drop_min ?? 1, drop_max ?? 10,
     milestone_config ? JSON.stringify(milestone_config) : null,
     tournament_pool_pct ?? 0.1, tournament_splits ? JSON.stringify(tournament_splits) : null,
     // ON CONFLICT values
-    drop_chance ?? null, drop_min ?? null, drop_max ?? null,
     milestone_config ? JSON.stringify(milestone_config) : null,
     tournament_pool_pct ?? null, tournament_splits ? JSON.stringify(tournament_splits) : null,
   );

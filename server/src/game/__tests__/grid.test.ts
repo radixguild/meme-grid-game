@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { generateGrid, getDailySeed, GRID_SIZE, CELL_TYPES } from "../grid";
+import { generateGrid, getDailySeed, GRID_SIZE, CELL_TYPES, OTTERS_PER_BOARD } from "../grid";
 
 function flatten(grid: ReturnType<typeof generateGrid>) {
   return grid.flat();
@@ -51,6 +51,41 @@ describe("generateGrid — seeded (Daily Challenge) boards", () => {
       assert.ok(cell.type in CELL_TYPES);
       assert.ok(cell.threshold === 1 || cell.threshold === 2);
     }
+  });
+});
+
+describe("generateGrid — one otter per board", () => {
+  const otters = (grid: ReturnType<typeof generateGrid>) =>
+    flatten(grid).filter((cell) => cell.type === "otter").length;
+
+  it("is one", () => {
+    assert.equal(OTTERS_PER_BOARD, 1);
+  });
+
+  it("every unseeded board holds exactly one otter", () => {
+    for (let i = 0; i < 500; i++) assert.equal(otters(generateGrid()), 1);
+  });
+
+  it("every seeded board holds exactly one otter, in the same place for the same seed", () => {
+    for (let seed = 0; seed < 500; seed++) {
+      const a = generateGrid(seed);
+      assert.equal(otters(a), 1, `seed ${seed}`);
+      assert.deepEqual(a, generateGrid(seed), `seed ${seed}`);
+    }
+  });
+
+  it("the otter is not always on the same square", () => {
+    const places = new Set<number>();
+    for (let seed = 0; seed < 200; seed++) {
+      places.add(flatten(generateGrid(seed)).findIndex((cell) => cell.type === "otter"));
+    }
+    assert.ok(places.size > 20, `only ${places.size} distinct otter squares across 200 seeds`);
+  });
+
+  it("the other square types are still all dealt", () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i++) for (const cell of flatten(generateGrid())) seen.add(cell.type);
+    assert.deepEqual([...seen].sort(), Object.keys(CELL_TYPES).sort());
   });
 });
 

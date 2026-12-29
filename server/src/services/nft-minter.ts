@@ -1,8 +1,9 @@
 /**
- * NFT Minter — queues and processes on-chain NFT mints for game achievements.
+ * NFT Minter — queues and processes on-chain NFT mints for the wallet collectibles.
  *
- * Flow: achievement unlock → queue entry → worker picks up → sign TX → mint to player wallet
- * Decoupled from gameplay — game unlocks immediately, minting happens async.
+ * Flow: the player asks (requestWalletMint) → queue entry → worker picks up →
+ * sign TX → mint to player wallet. An unlock by itself queues nothing, and only
+ * the kinds in WALLET_COLLECTIBLE_KEYS (game/nfts.ts) can be queued or claimed.
  */
 
 import { getDb } from "../db/connection";
@@ -10,6 +11,7 @@ import { signAndSubmit, waitForCommit, ACCOUNT, GATEWAY_URL } from "./signer";
 import { isOnChainAddress } from "../middleware/validate";
 import { getMintDailyCap, utcDay } from "./mint-cap";
 import { getNetwork } from "../config/env";
+import { WALLET_COLLECTIBLE_KEYS, isWalletCollectible } from "../game/nfts";
 
 // These are set after deploy — loaded from deploy-state.json or env
 const NFT_RESOURCE = process.env.NFT_RESOURCE || "";
@@ -185,14 +187,17 @@ function manifestString(value: string): string {
 }
 
 /**
- * Queue an NFT for minting. Called when an achievement unlocks an NFT.
+ * Queue an NFT for minting. Returns the queue row id, or 0 when nothing was
+ * queued: a guest address, or a kind that is not a wallet collectible.
+ * Players reach this through requestWalletMint.
  */
 export function queueNftMint(nftUnlockId: number, address: string, nftKey: string, nftName: string, rarity: string): number {
   // Guests have no wallet to deposit into — their address can't go into a
   // mint manifest, so queueing one only burns retries against a tx that can
-  // never build. The unlock still stands in-game (gallery, XP); connecting a
-  // wallet later earns future NFTs on-chain.
+  // never build.
   if (!isOnChainAddress(address)) return 0;
+  // Every other achievement stays an app record and is never minted.
+  if (!isWalletCollectible(nftKey)) return 0;
 
   const db = getDb();
 
@@ -204,12 +209,65 @@ export function queueNftMint(nftUnlockId: number, address: string, nftKey: strin
   if (existing) return existing.id;
 
   const result = db.prepare(`
-    INSERT INTO nft_mint_queue (nft_unlock_id, radix_address, nft_key, nft_name, rarity)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO nft_mint_queue (nft_unlock_id, radix_address, nft_key, nft_name, rarity, requested_at)
+    VALUES (?, ?, ?, ?, ?, strftime('%s','now'))
   `).run(nftUnlockId, address, nftKey, nftName, rarity);
 
   console.log(`[nft-minter] Queued mint: ${nftKey} for ${address.slice(0, 20)}...`);
   return result.lastInsertRowid as number;
+}
+
+export type MintRequestResult =
+  /** `already` is true when this call changed nothing. */
+  | { ok: true; status: "queued" | "minting" | "minted"; already: boolean }
+  | { ok: false; code: "not_collectible" | "no_wallet" | "not_unlocked"; error: string };
+
+/**
+ * "Mint to my wallet": queue one unlocked collectible for the player who asked.
+ *
+ * The caller proves the wallet (the route requires a signed-in session for the
+ * address). This checks the rest: the kind is a wallet collectible, and this
+ * player has unlocked it. Asking twice queues once. A row that was skipped, or
+ * that used up its attempts, is put back to pending with its attempts reset,
+ * because the player is asking again. The daily mint cap is applied later, by
+ * claimNextMint: a queued mint over the cap waits for the next UTC day.
+ */
+export function requestWalletMint(address: string, nftKey: string): MintRequestResult {
+  if (!isWalletCollectible(nftKey)) {
+    return { ok: false, code: "not_collectible", error: "This achievement stays in the app; it is not minted to a wallet." };
+  }
+  if (!isOnChainAddress(address)) {
+    return { ok: false, code: "no_wallet", error: "Sign in with a wallet to mint a collectible." };
+  }
+
+  const db = getDb();
+  return db.transaction((): MintRequestResult => {
+    const unlock = db
+      .prepare("SELECT id, nft_name, rarity, minted_on_chain FROM nft_unlocks WHERE radix_address = ? AND nft_key = ?")
+      .get(address, nftKey) as { id: number; nft_name: string; rarity: string; minted_on_chain: number } | undefined;
+    if (!unlock) {
+      return { ok: false, code: "not_unlocked", error: "You have not unlocked this collectible yet." };
+    }
+    if (unlock.minted_on_chain) return { ok: true, status: "minted", already: true };
+
+    const row = db
+      .prepare("SELECT id, status, attempts FROM nft_mint_queue WHERE nft_unlock_id = ?")
+      .get(unlock.id) as { id: number; status: string; attempts: number } | undefined;
+    if (!row) {
+      queueNftMint(unlock.id, address, nftKey, unlock.nft_name, unlock.rarity);
+      return { ok: true, status: "queued", already: false };
+    }
+    if (row.status === "minted") return { ok: true, status: "minted", already: true };
+    if (row.status === "minting") return { ok: true, status: "minting", already: true };
+    if (row.status === "pending" || (row.status === "failed" && row.attempts < MAX_ATTEMPTS)) {
+      return { ok: true, status: "queued", already: true };
+    }
+    // 'skipped', or 'failed' with no attempts left.
+    db.prepare(
+      "UPDATE nft_mint_queue SET status = 'pending', attempts = 0, last_error = NULL, requested_at = strftime('%s','now') WHERE id = ?"
+    ).run(row.id);
+    return { ok: true, status: "queued", already: false };
+  })();
 }
 
 /**
@@ -347,8 +405,9 @@ export function claimNextMint(now: Date = new Date()): any | null {
 
   return db.transaction(() => {
     // Pick oldest pending or failed (with retries left)
-    // radix_address filter is defence in depth — queueNftMint() already rejects
-    // guests, but a legacy row must never reach the manifest builder.
+    // The radix_address and nft_key filters are defence in depth — queueNftMint()
+    // already rejects guests and every kind that is not a wallet collectible,
+    // but a legacy row must never reach the manifest builder.
     const item = db.prepare(`
       SELECT q.*, u.id as unlock_id
       FROM nft_mint_queue q
@@ -356,9 +415,10 @@ export function claimNextMint(now: Date = new Date()): any | null {
       WHERE q.status IN ('pending', 'failed')
         AND q.attempts < ?
         AND q.radix_address LIKE 'account_%'
+        AND q.nft_key IN (${WALLET_COLLECTIBLE_KEYS.map(() => "?").join(", ")})
       ORDER BY q.created_at ASC, q.id ASC
       LIMIT 1
-    `).get(MAX_ATTEMPTS) as any;
+    `).get(MAX_ATTEMPTS, ...WALLET_COLLECTIBLE_KEYS) as any;
 
     if (!item) return null;
 

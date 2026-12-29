@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import type { createApp as CreateApp } from "../../app";
 import { getDb, closeDb } from "../../db/connection";
 import { runMigrations } from "../../db/migrations/runner";
-import { checkMilestoneRewards, distributeTournamentPrizes, settleBoardCompletion } from "../../game/rewards";
+import { checkMilestoneRewards, distributeTournamentPrizes } from "../../game/rewards";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
 const ADDR = MAINNET_ACCOUNTS[0];
@@ -90,54 +90,26 @@ describe("coin rewards: config validation and guests", () => {
     }
   });
 
-  it("setup refuses bad lucky-drop numbers, counting the stored values", async () => {
-    const lucky = (fields: object) => post({ token_name: "DAN", trigger_type: "lucky_drop", ...fields });
-    const bad = [
-      { drop_chance: -0.1 },
-      { drop_chance: 1.1 },
-      { drop_chance: "0.5" },
-      { drop_min: "abc" },
-      { drop_max: "abc" },
-      { drop_min: -500, drop_max: -100 },
-      { drop_min: 0 },
-      { drop_min: 20 },
-      { drop_min: 5, drop_max: 4 },
-    ];
-    for (const fields of bad) assert.equal((await lucky(fields)).status, 400, JSON.stringify(fields));
+  it("setup refuses lucky_drop: coin gifts are fixed, never drawn", async () => {
+    const res = await post({ token_name: "DAN", trigger_type: "lucky_drop", drop_chance: 1, drop_min: 1, drop_max: 1 });
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as any).error, /retired/);
     const rows = getDb().prepare("SELECT COUNT(*) AS n FROM reward_config").get() as { n: number };
     assert.equal(rows.n, 0);
-
-    assert.equal((await lucky({ drop_chance: 0.015, drop_min: 100, drop_max: 100 })).status, 200);
-    assert.equal((await lucky({ drop_max: 50 })).status, 400, "below the stored drop_min");
-    assert.equal((await lucky({ drop_chance: 1 })).status, 200);
   });
 
-  it("a bad stored lucky-drop row records nothing and does not throw", () => {
-    const rows: Array<[unknown, unknown, unknown]> = [
-      [1, "abc", 10],
-      [1, 1, "abc"],
-      [1, -500, -100],
-      [1, 5, 4],
-      ["abc", 1, 10],
-      [2, 1, 10],
-    ];
-    for (const row of rows) {
-      getDb().exec("DELETE FROM reward_config");
-      getDb()
-        .prepare(
-          "INSERT INTO reward_config (token_name, trigger_type, drop_chance, drop_min, drop_max) VALUES ('DAN', 'lucky_drop', ?, ?, ?)"
-        )
-        .run(...row);
-      assert.deepEqual(settleBoardCompletion(ADDR, 1, 8), [], JSON.stringify(row));
-    }
-    assert.equal(remaining(), 1000);
+  it("a lucky_drop row left in the table is not published", async () => {
+    configure("lucky_drop", null);
+    configure("milestone", '[{"boards":1,"amount":100}]');
+    const res = await fetch(`${baseUrl}/api/vault/config`, { headers: { "x-forwarded-for": `10.1.1.${++ip}` } });
+    const body = (await res.json()) as any;
+    assert.deepEqual(body.configs.map((c: any) => c.trigger_type), ["milestone"]);
+    assert.ok(!("drop_chance" in body.configs[0]));
   });
 
   it("a guest accrues no coins and the vault is not debited", () => {
     configure("milestone", '[{"boards":1,"amount":100}]');
-    configure("lucky_drop", null);
     assert.deepEqual(checkMilestoneRewards(GUEST, 1, 1), []);
-    assert.deepEqual(settleBoardCompletion(GUEST, 1, 64), []);
     assert.equal(remaining(), 1000);
     assert.equal(checkMilestoneRewards(ADDR, 1, 2).length, 1);
     assert.equal(remaining(), 900);

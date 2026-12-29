@@ -1,8 +1,8 @@
 /**
  * The one source of randomness for every game outcome (MG-3, 2026-10-06).
  *
- * Dice faces, target cells, the target-order shuffle, power-up drops, lucky-drop
- * chance and amount, and unseeded board layouts all draw from here. They used to
+ * Dice faces, target cells, the target-order shuffle, power-up drops and unseeded
+ * board layouts all draw from here. They used to
  * call Math.random, which in V8 is xorshift128+: its state can be recovered from a
  * short run of observed outputs, and on a quiet server one player sees a nearly
  * unbroken stream of them (dice face, target cell, drop or no drop). With the state

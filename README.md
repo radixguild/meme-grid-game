@@ -1,8 +1,8 @@
 # MEME GRID — a Web3 dice game on Radix
 
 **Live at [memegrid.radixguild.com](https://memegrid.radixguild.com).** An 8×8 grid, a weighted
-d6, server-authoritative gameplay, and achievement NFTs minted to the player's wallet on Radix
-mainnet. Built by one pseudonymous developer ([`bigdev`](https://github.com/bigdevxrd)) as a
+d6, server-authoritative gameplay, and two achievement collectibles a player can mint to their
+wallet on Radix mainnet. Built by one pseudonymous developer ([`bigdev`](https://github.com/bigdevxrd)) as a
 companion to the [Radix Guild](https://radixguild.com). Apache-2.0.
 
 > **Read [`STATE.md`](./STATE.md) first.** It says what is live, what is switched off and what is
@@ -14,13 +14,17 @@ companion to the [Radix Guild](https://radixguild.com). Apache-2.0.
 
 - Players start an 8×8 board for free, as a guest or with a connected Radix wallet, and roll a
   weighted d6 at **1 ROLL** per roll to reveal cells. A board takes roughly 95–100 rolls to
-  finish and pays out lines, patterns, combos and XP across 10 levels (0 → 300,000 XP).
+  finish and pays out lines, patterns, combos and XP across 10 levels (0 → 500,000 XP).
 - **ROLLS** is a server-side balance, not a token you custody. A first visit is credited 15 ROLLS
-  once; level-ups pay more; daily check-ins pay XP and power-ups only. There is no recurring
+  once; reaching level 2 pays 25 more and later levels pay none; the operator can grant ROLLS for
+  a checked Radix Guild task; daily check-ins pay XP and power-ups only. There is no recurring
   faucet, and buying ROLLS with XRD is switched off (see "The v1 vault").
-- **Achievement NFTs** mint to the player's wallet on Radix mainnet from the game's own
-  collection. 13 of the 23 catalogued NFTs are obtainable today; the other 10 have unlock
-  conditions that nothing implements yet.
+- **Achievements** are records in the app: 13 of the 23 catalogued are obtainable today, and the
+  other 10 have unlock conditions that nothing implements yet. Two of them, First Grid and Grid
+  Master, can also be minted to the player's wallet on Radix mainnet from the game's own
+  collection, and only when the player asks. `STATE.md` says which of this is deployed.
+- **Coin rewards**, when the operator has loaded one, are a fixed amount for a wallet's Nth
+  finished board. None depends on a dice result. They are sent by hand, not by the server.
 - All game logic and randomness run server-side. The client never sees a roll before it lands.
 - Guests play without a wallet: guest ids are issued and HMAC-signed by the server and metered
   per IP. Wallet players sign in with ROLA (Radix Off-Ledger Auth) proofs.

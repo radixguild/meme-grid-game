@@ -46,6 +46,21 @@ export const NFT_CATALOG: NftDef[] = [
   { key: "meme_lord", name: "Meme Lord", emoji: "\ud83d\udc51", rarity: "mythic", description: "Reached level 10 \u2014 Meme Lord", unlockCondition: "level >= 10" },
 ];
 
+// ── Wallet collectibles ─────────────────────────────────────────────────────
+//
+// Every entry above is an achievement record in the app. Only the kinds named
+// here can also be minted to a wallet, and only when the player asks for it
+// (POST /api/nfts/:address/mint). Nothing is minted on unlock. The mint queue
+// and its worker both check this list (services/nft-minter.ts), so a row for
+// any other kind is never sent. The on-chain collection is unchanged.
+export const WALLET_COLLECTIBLE_KEYS = ["first_grid", "ten_grids"] as const;
+
+const WALLET_COLLECTIBLE_SET: ReadonlySet<string> = new Set(WALLET_COLLECTIBLE_KEYS);
+
+export function isWalletCollectible(key: string): boolean {
+  return WALLET_COLLECTIBLE_SET.has(key);
+}
+
 export function getNftByKey(key: string): NftDef | undefined {
   return NFT_CATALOG.find((n) => n.key === key);
 }

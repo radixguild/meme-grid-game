@@ -5,7 +5,6 @@ import {
   type EvaluableStatField,
   type NftDef,
 } from "../../game/nfts";
-import { queueNftMint } from "../../services/nft-minter";
 import { creditXp } from "./xp-credits";
 import { getPlayer, payLevelUpBonus } from "./players";
 import { getLevel } from "../../game/levels";
@@ -39,8 +38,7 @@ export function hasAchievement(address: string, key: string): boolean {
  * Records the achievement row. Returns true only when this call actually
  * inserted it (a fresh unlock) rather than hitting the `INSERT OR IGNORE`
  * no-op path (already unlocked) — callers use this to decide whether to
- * credit the achievement's XP, mirroring how `unlockNft` below only queues a
- * mint on a genuine new unlock.
+ * credit the achievement's XP.
  */
 export function recordAchievement(
   address: string,
@@ -60,36 +58,38 @@ export function recordAchievement(
   return result.changes > 0;
 }
 
+/**
+ * A player's unlocks, each with the state of its wallet mint if one was ever
+ * queued: `mint_status` is null when the player has not asked for a mint.
+ */
 export function getPlayerNfts(address: string) {
   return getDb()
-    .prepare("SELECT * FROM nft_unlocks WHERE radix_address = ? ORDER BY created_at DESC")
+    .prepare(`
+      SELECT u.*, q.status AS mint_status, q.tx_hash AS mint_tx
+        FROM nft_unlocks u
+        LEFT JOIN nft_mint_queue q ON q.nft_unlock_id = u.id
+       WHERE u.radix_address = ?
+       ORDER BY u.created_at DESC, u.id DESC
+    `)
     .all(address);
 }
 
+/**
+ * Record the unlock as an app row. Nothing is queued for a wallet here: a mint
+ * happens only when the player asks (services/nft-minter.ts requestWalletMint).
+ */
 export function unlockNft(
   address: string,
   nft: NftDef,
   unlockedVia: string,
   boardId?: number
 ): void {
-  const db = getDb();
-  const result = db
+  getDb()
     .prepare(`
       INSERT OR IGNORE INTO nft_unlocks (radix_address, nft_key, nft_name, rarity, unlocked_via, board_id)
       VALUES (?, ?, ?, ?, ?, ?)
     `)
     .run(address, nft.key, nft.name, nft.rarity, unlockedVia, boardId ?? null);
-
-  // Queue for on-chain minting if this was a new unlock (not a duplicate)
-  if (result.changes > 0) {
-    const unlockId = result.lastInsertRowid as number;
-    try {
-      queueNftMint(unlockId, address, nft.key, nft.name, nft.rarity);
-    } catch (err) {
-      // Don't block gameplay if queue fails — mint can be retried later
-      console.error(`[achievements] Failed to queue mint for ${nft.key}:`, err);
-    }
-  }
 }
 
 export interface AchievementStats {
