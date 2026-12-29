@@ -108,6 +108,16 @@ router.get("/admin/rewards/pending", adminAuth, (_req, res) => {
 // transaction id that is unknown, failed, or still pending is refused with 409
 // and nothing changes. If the Gateway cannot be reached the answer is 502 and
 // nothing changes: try again.
+//
+// When the transaction committed but some deposits were refused, the answer is
+// 409, nothing changes, and the reply lists `unpaid_reward_ids` (every reward
+// in the request that was not paid) and `recordable_ids` (the rewards in the
+// request that were paid, or could not be checked): send those again in a
+// second call to record them, before the payout sheet is run again.
+//
+// Not checked here: which account paid, and how old the transaction is. Any
+// committed transaction in which each player's balance of the coin went up by
+// at least the amount counts.
 router.post("/admin/rewards/sent", adminAuth, async (req, res) => {
   const { ids, tx_id } = req.body ?? {};
   if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) {
@@ -142,6 +152,19 @@ router.post("/admin/rewards/sent", adminAuth, async (req, res) => {
 
   const check = evaluatePayoutTransaction(details, expectedDepositsFor(ids, tx_id));
   if (!check.ok) {
+    if (check.unpaid_reward_ids) {
+      // Narrow both lists to this request: the check also covers rewards
+      // recorded against the same transaction by an earlier call.
+      const asked = [...new Set(ids as number[])].sort((a, b) => a - b);
+      const unpaid = new Set(check.unpaid_reward_ids);
+      res.status(409).json({
+        ok: false,
+        error: check.error,
+        unpaid_reward_ids: asked.filter((id) => unpaid.has(id)),
+        recordable_ids: asked.filter((id) => !unpaid.has(id)),
+      });
+      return;
+    }
     res.status(409).json(check);
     return;
   }

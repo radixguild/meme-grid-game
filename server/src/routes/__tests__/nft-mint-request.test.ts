@@ -10,7 +10,7 @@ import { getDb, closeDb } from "../../db/connection";
 import { runMigrations } from "../../db/migrations/runner";
 import { issueSession } from "../../auth/session";
 import { checkAndAwardAchievements } from "../../db/queries/achievements";
-import { claimNextMint, queueNftMint } from "../../services/nft-minter";
+import { claimNextMint, queueNftMint, MINT_REASK_SECONDS } from "../../services/nft-minter";
 import { WALLET_COLLECTIBLE_KEYS, OBTAINABLE_NFTS } from "../../game/nfts";
 import { MAINNET_ACCOUNTS } from "../../__tests__/fixtures/addresses";
 
@@ -185,7 +185,10 @@ describe("collectibles reach a wallet only on request", () => {
     await mint(ADDR, "first_grid", token);
     await mint(ADDR, "ten_grids", token);
     db.prepare("UPDATE nft_mint_queue SET status = 'skipped', requested_at = NULL WHERE nft_key = 'first_grid'").run();
-    db.prepare("UPDATE nft_mint_queue SET status = 'failed', attempts = 3, last_error = 'boom' WHERE nft_key = 'ten_grids'").run();
+    // Asked for two days ago, and every attempt failed since.
+    db.prepare(
+      "UPDATE nft_mint_queue SET status = 'failed', attempts = 3, last_error = 'boom', requested_at = requested_at - 2 * 86400 WHERE nft_key = 'ten_grids'"
+    ).run();
     assert.equal(claimNextMint(), null, "neither row is claimable as it stands");
 
     assert.equal((await mint(ADDR, "first_grid", token)).body.already, false);
@@ -195,6 +198,52 @@ describe("collectibles reach a wallet only on request", () => {
       [["first_grid", "pending", 0, true], ["ten_grids", "pending", 0, true]]
     );
     assert.equal(claimNextMint()?.nft_key, "first_grid");
+  });
+
+  it("a mint that used up its attempts can be asked for again once a day, not at will", async () => {
+    unlockAll(ADDR);
+    const db = getDb();
+    const token = issueSession({ radix_address: ADDR }).token;
+    await mint(ADDR, "first_grid", token);
+    const askedAt = queue()[0].requested_at!;
+    db.prepare("UPDATE nft_mint_queue SET status = 'failed', attempts = 3, last_error = 'boom'").run();
+
+    // Same day: refused, and the row is left exactly as it was.
+    for (let i = 0; i < 3; i++) {
+      const res = await mint(ADDR, "first_grid", token);
+      assert.equal(res.status, 429);
+      assert.equal(res.body.code, "asked_today");
+      assert.equal(res.body.retry_at, askedAt + MINT_REASK_SECONDS);
+    }
+    assert.deepEqual(queue().map((r) => [r.status, r.attempts, r.requested_at]), [["failed", 3, askedAt]]);
+    assert.equal(claimNextMint(), null);
+
+    // A day after the last request: put back once, then the day starts again.
+    db.prepare("UPDATE nft_mint_queue SET requested_at = requested_at - ?").run(MINT_REASK_SECONDS);
+    const again = await mint(ADDR, "first_grid", token);
+    assert.deepEqual({ status: again.status, queued: again.body.status, already: again.body.already }, { status: 200, queued: "queued", already: false });
+    assert.equal(queue()[0].attempts, 0);
+    db.prepare("UPDATE nft_mint_queue SET status = 'failed', attempts = 3").run();
+    assert.equal((await mint(ADDR, "first_grid", token)).status, 429);
+  });
+
+  it("a mint put back goes to the end of the queue, behind everyone who asked before it", async () => {
+    unlockAll(ADDR);
+    unlockAll(OTHER);
+    const db = getDb();
+    const mine = issueSession({ radix_address: ADDR }).token;
+    const theirs = issueSession({ radix_address: OTHER }).token;
+    await mint(ADDR, "first_grid", mine);
+    await mint(OTHER, "first_grid", theirs);
+    // ADDR asked first, three days ago, and used up its attempts. OTHER asked a day ago.
+    db.prepare(
+      "UPDATE nft_mint_queue SET status = 'failed', attempts = 3, created_at = created_at - 3 * 86400, requested_at = requested_at - 3 * 86400 WHERE radix_address = ?"
+    ).run(ADDR);
+    db.prepare("UPDATE nft_mint_queue SET created_at = created_at - 86400 WHERE radix_address = ?").run(OTHER);
+
+    assert.equal((await mint(ADDR, "first_grid", mine)).status, 200);
+    assert.equal(claimNextMint()?.radix_address, OTHER, "the wallet that has been waiting goes first");
+    assert.equal(claimNextMint()?.radix_address, ADDR);
   });
 
   it("a minted collectible is reported as minted and not queued again", async () => {

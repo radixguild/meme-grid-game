@@ -220,7 +220,12 @@ export function queueNftMint(nftUnlockId: number, address: string, nftKey: strin
 export type MintRequestResult =
   /** `already` is true when this call changed nothing. */
   | { ok: true; status: "queued" | "minting" | "minted"; already: boolean }
-  | { ok: false; code: "not_collectible" | "no_wallet" | "not_unlocked"; error: string };
+  | { ok: false; code: "not_collectible" | "no_wallet" | "not_unlocked"; error: string }
+  /** The mint used up its attempts and was already asked for again within the day. */
+  | { ok: false; code: "asked_today"; error: string; retry_at: number };
+
+/** A mint that used up its attempts can be asked for again once in this long. */
+export const MINT_REASK_SECONDS = 24 * 60 * 60;
 
 /**
  * "Mint to my wallet": queue one unlocked collectible for the player who asked.
@@ -229,8 +234,12 @@ export type MintRequestResult =
  * address). This checks the rest: the kind is a wallet collectible, and this
  * player has unlocked it. Asking twice queues once. A row that was skipped, or
  * that used up its attempts, is put back to pending with its attempts reset,
- * because the player is asking again. The daily mint cap is applied later, by
- * claimNextMint: a queued mint over the cap waits for the next UTC day.
+ * because the player is asking again. Two limits keep one account whose mints
+ * keep failing from taking the day's mints from everyone else: a row that used
+ * up its attempts can be put back only once per MINT_REASK_SECONDS, and a row
+ * put back goes to the end of the queue (claimNextMint takes the oldest
+ * `created_at` first). The daily mint cap is applied later, by claimNextMint:
+ * a queued mint over the cap waits for the next UTC day.
  */
 export function requestWalletMint(address: string, nftKey: string): MintRequestResult {
   if (!isWalletCollectible(nftKey)) {
@@ -251,8 +260,8 @@ export function requestWalletMint(address: string, nftKey: string): MintRequestR
     if (unlock.minted_on_chain) return { ok: true, status: "minted", already: true };
 
     const row = db
-      .prepare("SELECT id, status, attempts FROM nft_mint_queue WHERE nft_unlock_id = ?")
-      .get(unlock.id) as { id: number; status: string; attempts: number } | undefined;
+      .prepare("SELECT id, status, attempts, requested_at FROM nft_mint_queue WHERE nft_unlock_id = ?")
+      .get(unlock.id) as { id: number; status: string; attempts: number; requested_at: number | null } | undefined;
     if (!row) {
       queueNftMint(unlock.id, address, nftKey, unlock.nft_name, unlock.rarity);
       return { ok: true, status: "queued", already: false };
@@ -263,9 +272,18 @@ export function requestWalletMint(address: string, nftKey: string): MintRequestR
       return { ok: true, status: "queued", already: true };
     }
     // 'skipped', or 'failed' with no attempts left.
+    const now = Math.floor(Date.now() / 1000);
+    if (row.status === "failed" && row.requested_at !== null && now - row.requested_at < MINT_REASK_SECONDS) {
+      return {
+        ok: false,
+        code: "asked_today",
+        error: "This mint did not go through. You can ask again a day after your last request.",
+        retry_at: row.requested_at + MINT_REASK_SECONDS,
+      };
+    }
     db.prepare(
-      "UPDATE nft_mint_queue SET status = 'pending', attempts = 0, last_error = NULL, requested_at = strftime('%s','now') WHERE id = ?"
-    ).run(row.id);
+      "UPDATE nft_mint_queue SET status = 'pending', attempts = 0, last_error = NULL, requested_at = ?, created_at = ? WHERE id = ?"
+    ).run(now, now, row.id);
     return { ok: true, status: "queued", already: false };
   })();
 }

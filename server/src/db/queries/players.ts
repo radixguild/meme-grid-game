@@ -1,5 +1,5 @@
 import { getDb } from "../connection";
-import { LEVELS, getLevel, getNextLevelXp } from "../../game/levels";
+import { LEVELS, LEVEL_UP_ROLLS, getLevel, getNextLevelXp } from "../../game/levels";
 import { creditXp } from "./xp-credits";
 import { creditRolls } from "./roll-credits";
 
@@ -37,14 +37,9 @@ export function getOrCreatePlayer(address: string): Player {
   return getPlayer(address)!;
 }
 
-// Level-up bonus in ROLLS. Only level 2 pays: it lands mid-way through a first
-// board and is why a 90 roll grant is enough to finish it. Levels 3 to 10 pay
-// nothing, so a roll stays a receipt for work and not something the game hands
-// out. XP can arrive from a roll or from an achievement unlock, so both paths
-// call payLevelUpBonus.
-export const LEVEL_UP_ROLLS: Readonly<Record<number, number>> = {
-  2: 25, // Lurker
-};
+// The level-up bonus table lives in game/levels.ts. XP can arrive from a roll
+// or from an achievement unlock, so both paths call payLevelUpBonus.
+export { LEVEL_UP_ROLLS };
 
 /**
  * Pay every paying level above `fromLevel` up to `toLevel`; one XP award can

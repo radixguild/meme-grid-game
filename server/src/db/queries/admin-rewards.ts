@@ -97,7 +97,9 @@ export function listTokenResources(): Record<string, string | null> {
 
 /**
  * What `txId` must have deposited for `ids` to count as sent: one entry per
- * player per coin. Rewards already recorded against the same transaction are
+ * player per resource, so two coin names that share one resource address are
+ * added together and a deposit of one cannot stand for both. A coin with no
+ * resource on record is keyed by its name. Rewards already recorded against the same transaction are
  * added in, so one transaction cannot be used twice for the same coins by
  * recording it in two calls. Ids that do not exist are left to markRewardsSent.
  */
@@ -120,16 +122,18 @@ export function expectedDepositsFor(ids: number[], txId: string): ExpectedDeposi
   for (const row of rows) {
     const units = toUnits(row.amount);
     if (units === null) throw new Error(`reward ${row.id} has an amount that is not a positive number`);
-    const key = `${row.radix_address}|${row.token_name}`;
+    const resource = row.token_resource || null;
+    const key = `${row.radix_address}|${resource ?? `name:${row.token_name}`}`;
     const entry = out.get(key);
     if (entry) {
       entry.units += units;
       entry.reward_ids.push(row.id);
+      if (!entry.token_name.split("/").includes(row.token_name)) entry.token_name += `/${row.token_name}`;
     } else {
       out.set(key, {
         address: row.radix_address,
         token_name: row.token_name,
-        resource: row.token_resource || null,
+        resource,
         units,
         reward_ids: [row.id],
       });

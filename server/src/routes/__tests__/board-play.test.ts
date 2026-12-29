@@ -200,6 +200,37 @@ describe("Play my rolls", () => {
     assert.match(empty.body.error, /Not enough ROLLS/);
   });
 
+  it("is one transaction: a failure part-way through keeps none of the batch", async () => {
+    await startBoard();
+    setBalance(40);
+    const db = getDb();
+    const before = {
+      player: playerRow(),
+      board: db.prepare("SELECT * FROM boards WHERE radix_address = ?").get(ADDR),
+    };
+    // The fifth step of the batch fails inside the database.
+    db.exec(
+      `CREATE TEMP TRIGGER fail_fifth_step BEFORE INSERT ON rolls
+       WHEN (SELECT COUNT(*) FROM rolls) >= 4
+       BEGIN SELECT RAISE(ABORT, 'test: the fifth step fails'); END;`
+    );
+    try {
+      const res = await play();
+      assert.ok(res.status >= 400, `the request fails (got ${res.status})`);
+      assert.equal(res.body.ok, false);
+    } finally {
+      db.exec("DROP TRIGGER fail_fifth_step");
+    }
+    assert.deepEqual(db.prepare("SELECT COUNT(*) AS n FROM rolls").get(), { n: 0 }, "no step of the batch is kept");
+    assert.deepEqual(playerRow(), before.player, "no roll was spent, no XP kept");
+    assert.deepEqual(db.prepare("SELECT * FROM boards WHERE radix_address = ?").get(ADDR), before.board);
+
+    // With the fault gone the same request plays.
+    const ok = await play({ max_rolls: 5 });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.summary.rolls_played, 5);
+  });
+
   it("plays at most max_rolls dice rolls", async () => {
     await startBoard();
     setBalance(100);

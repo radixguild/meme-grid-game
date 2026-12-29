@@ -57,19 +57,34 @@ Each line is backed by a test under `server/src/`; none has run on the live site
 - **"Play my rolls":** `POST /api/game/:address/board/play` plays up to 128 dice rolls in one
   request and one database transaction, with the same rules as single rolls. A wild card is played
   on the unfinished square that needs the most hits; power-ups are not used.
-- **Lucky drops are removed.** No coin reward depends on a dice result or any other random draw. A
-  coin reward is a fixed amount for a wallet's Nth finished board (the `milestone` rule), when the
-  operator has loaded one. `POST /api/vault/setup` refuses `lucky_drop`, and a `lucky_drop` row left
-  in the database is ignored and not listed by `GET /api/vault/config`.
+- **Lucky drops and the weekly tournament are removed.** The only rule that can accrue a coin
+  reward is `milestone`: a fixed, published amount for a wallet's Nth finished board, when the
+  operator has loaded a coin, or what is left of that coin if less than the amount remains. No coin
+  reward depends on a dice result, a random draw or a leaderboard place. `POST /api/vault/setup`
+  refuses `lucky_drop` and `tournament`; `POST /api/vault/tournament` answers 410 and accrues
+  nothing; a `lucky_drop` or `tournament` row left in the database is ignored and not listed by
+  `GET /api/vault/config`. A test reads the server source and fails if any code but the milestone
+  rule writes a reward row.
+- **Collectible re-asks are limited.** A mint that used up its three attempts can be asked for
+  again once in 24 hours (the route answers 429 before that), and a mint put back goes to the end
+  of the queue, so one account whose mints keep failing cannot take the day's capped mints.
+  Not fixed here: a mint left in `minting` by a server restart is not retried.
 - **Payout sheet.** `server/src/tools/payout-sheet.ts`, run by hand, prints one transaction manifest
   that pays every coin reward still owed from a prize account given as its argument: one
-  refund-on-refusal deposit per player per coin, no fee line. It signs and sends nothing. The
-  manifest is checked by the Radix Engine Toolkit's static validation in the tests; it has not been
-  previewed or submitted on any network.
+  refund-on-refusal deposit per player per coin, no fee line. It signs and sends nothing, and it
+  does not load the server's env files (a test checks its imports); it reads `DB_PATH` and
+  `RADIX_NETWORK` from the command's environment only. The manifest is checked by the Radix Engine
+  Toolkit's static validation in the tests; it has not been previewed or submitted on any network.
+  The sheet lists every reward not yet recorded as sent, so a send must be recorded before the
+  sheet is run again, or the second sheet pays the same rewards twice; the tool prints this.
 - **`POST /api/admin/rewards/sent` checks the ledger first.** It reads the transaction from the
   Gateway and records nothing unless it is committed as a success and, for a coin whose resource
-  address is on record, each player's account received at least the owed amount in it. A coin with
-  no resource address on record is recorded on the commit alone, and the reply names it.
+  address is on record, each player's account received at least the owed amount in it. Deposits
+  are added up per account per resource address, so two coin names on one resource cannot both
+  pass on one deposit. When some deposits were refused, nothing is recorded and the reply lists
+  every unpaid reward id and the ids that can be recorded in a second call. A coin with no
+  resource address on record is recorded on the commit alone, and the reply names it. Not checked:
+  which account paid, and how old the transaction is.
 - **The page (not yet deployed).** Backed by tests under `src/lib/__tests__/` for the numbers and
   the text, and by one local browser run as a guest for the look; no wallet was connected in that run.
   - A **"Play my rolls"** button plays every roll the player holds in one request, replays the

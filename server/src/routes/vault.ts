@@ -3,7 +3,10 @@ import { validateAddress, parseLimit } from "../middleware/validate";
 import { adminAuth } from "../middleware/admin-auth";
 import { requireAuth } from "../middleware/require-auth";
 import { getDb } from "../db/connection";
-import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone, parseMilestones, rewardsEnabled } from "../game/rewards";
+import {
+  getPendingRewards, getRewardHistory, isMilestone, parseMilestones, rewardsEnabled,
+  REWARD_TRIGGERS, RETIRED_TRIGGERS,
+} from "../game/rewards";
 import { getAccountHoldings } from "../services/gateway";
 import { filterAllowedPrizeCollections } from "../services/prize-allowlist";
 import { refuseIfSigner, refuseIfHoldsCustodyBadge, type TreasuryRefusal } from "../services/treasury-guard";
@@ -22,27 +25,35 @@ router.get("/vault/balances", (_req, res) => {
   res.json({ ok: true, balances });
 });
 
-// GET /api/vault/config — public reward config. Lucky drops are retired
-// (game/rewards.ts), so a stored lucky_drop row is not listed.
+// GET /api/vault/config — public reward config. Only the milestone rule can
+// accrue a coin gift (game/rewards.ts), so a stored lucky_drop or tournament
+// row is not listed.
 router.get("/vault/config", (_req, res) => {
   const db = getDb();
   const configs = db.prepare(`
-    SELECT token_name, trigger_type, enabled, milestone_config, tournament_splits
-    FROM reward_config
-    WHERE enabled = 1 AND trigger_type != 'lucky_drop'
-  `).all() as Array<{ token_name: string; trigger_type: string; milestone_config: string | null }>;
+    SELECT rc.token_name, rc.trigger_type, rc.enabled, rc.milestone_config,
+           COALESCE(vb.remaining, 0) AS remaining
+    FROM reward_config rc
+    LEFT JOIN vault_balances vb ON vb.token_name = rc.token_name
+    WHERE rc.enabled = 1 AND rc.trigger_type = 'milestone'
+    ORDER BY rc.token_name
+  `).all() as Array<{
+    token_name: string; trigger_type: string; enabled: number; milestone_config: string | null; remaining: number;
+  }>;
 
-  // `milestones` is the list the game applies for a board-count rule: the stored
-  // one, or the built-in default when none is stored. A page that publishes the
-  // fixed gift table reads this, so it shows the rule in force and not a guess.
+  // `milestones` is the list the game applies: the stored one, or the built-in
+  // default when none is stored. `funded` is the same test checkMilestoneRewards
+  // makes before it accrues anything: some of the coin is left. A page that
+  // publishes the fixed gift table reads these, so it shows the rule in force,
+  // and only for a coin that can still be given.
   res.json({
     ok: true,
     rewards_enabled: rewardsEnabled(),
-    configs: configs.map((c) =>
-      c.trigger_type === "milestone"
-        ? { ...c, milestones: parseMilestones(c.token_name, c.milestone_config) }
-        : c
-    ),
+    configs: configs.map((c) => ({
+      ...c,
+      funded: c.remaining > 0,
+      milestones: parseMilestones(c.token_name, c.milestone_config),
+    })),
   });
 });
 
@@ -96,25 +107,21 @@ router.post("/vault/deposit", adminAuth, (req, res) => {
   res.json({ ok: true, message: `Deposited ${amount} ${token_name} into vault`, balance });
 });
 
-// POST /api/vault/setup — admin: configure reward triggers for a token
+// POST /api/vault/setup — admin: set the milestone table for a token
 router.post("/vault/setup", adminAuth, (req, res) => {
-  const { token_name, trigger_type, milestone_config, tournament_pool_pct, tournament_splits } = req.body;
+  const { token_name, trigger_type, milestone_config } = req.body;
   if (!token_name || !trigger_type) {
     res.status(400).json({ ok: false, error: "token_name and trigger_type required" });
     return;
   }
 
-  if (trigger_type === "lucky_drop") {
-    res.status(400).json({
-      ok: false,
-      error: "lucky_drop is retired: coin gifts are fixed per finished board. Use trigger_type milestone.",
-    });
+  if (typeof trigger_type === "string" && Object.hasOwn(RETIRED_TRIGGERS, trigger_type)) {
+    res.status(400).json({ ok: false, error: RETIRED_TRIGGERS[trigger_type] });
     return;
   }
 
-  const validTriggers = ["milestone", "tournament"];
-  if (!validTriggers.includes(trigger_type)) {
-    res.status(400).json({ ok: false, error: `trigger_type must be one of: ${validTriggers.join(", ")}` });
+  if (!(REWARD_TRIGGERS as readonly string[]).includes(trigger_type)) {
+    res.status(400).json({ ok: false, error: `trigger_type must be one of: ${REWARD_TRIGGERS.join(", ")}` });
     return;
   }
 
@@ -131,23 +138,15 @@ router.post("/vault/setup", adminAuth, (req, res) => {
 
   const db = getDb();
 
-  // The drop_* columns belonged to lucky drops. Nothing reads them now, so
-  // they are left at the table's defaults.
+  // The drop_* and tournament_* columns belonged to the retired rules. Nothing
+  // reads them now, so they are left at the table's defaults.
+  const stored = milestone_config ? JSON.stringify(milestone_config) : null;
   db.prepare(`
-    INSERT INTO reward_config (token_name, trigger_type, milestone_config, tournament_pool_pct, tournament_splits)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO reward_config (token_name, trigger_type, milestone_config)
+    VALUES (?, ?, ?)
     ON CONFLICT(token_name, trigger_type) DO UPDATE SET
-      milestone_config = COALESCE(?, milestone_config),
-      tournament_pool_pct = COALESCE(?, tournament_pool_pct),
-      tournament_splits = COALESCE(?, tournament_splits)
-  `).run(
-    token_name, trigger_type,
-    milestone_config ? JSON.stringify(milestone_config) : null,
-    tournament_pool_pct ?? 0.1, tournament_splits ? JSON.stringify(tournament_splits) : null,
-    // ON CONFLICT values
-    milestone_config ? JSON.stringify(milestone_config) : null,
-    tournament_pool_pct ?? null, tournament_splits ? JSON.stringify(tournament_splits) : null,
-  );
+      milestone_config = COALESCE(?, milestone_config)
+  `).run(token_name, trigger_type, stored, stored);
 
   res.json({ ok: true, message: `Configured ${trigger_type} for ${token_name}` });
 });
@@ -208,17 +207,11 @@ router.post("/vault/claim/:address", validateAddress, requireAuth({ mode: "requi
   }
 });
 
-// POST /api/vault/tournament — admin: run weekly tournament distribution
-router.post("/vault/tournament", adminAuth, (req, res) => {
-  const weekLabel = req.body.week_label || `week-${new Date().toISOString().slice(0, 10)}`;
-
-  try {
-    const db = getDb();
-    const drops = db.transaction(() => distributeTournamentPrizes(weekLabel))();
-    res.json({ ok: true, distributed: drops.length, drops });
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
+// POST /api/vault/tournament — retired. It ranked wallets by weekly XP, which
+// comes from dice results, so it could not stand beside the fixed-gift rule.
+// The route stays so an old script gets a plain refusal, not a 404.
+router.post("/vault/tournament", adminAuth, (_req, res) => {
+  res.status(410).json({ ok: false, error: RETIRED_TRIGGERS.tournament });
 });
 
 // GET /api/vault/nfts — public listing of the operator-held prize account.
