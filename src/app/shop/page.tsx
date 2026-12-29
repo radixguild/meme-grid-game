@@ -214,7 +214,7 @@ export default function ShopPage() {
               ROLLS has no monetary value outside the game.
             </p>
             <p className="text-[11px] text-yellow-500/70 leading-relaxed mt-2">
-              Buying ROLLS buys play. Coin gifts, when one is loaded, are fixed amounts for
+              Coin gifts, when one is loaded, are fixed amounts for
               finished boards and are never drawn at random; the rule is on the How To Play page.
               Note: you need a small amount of XRD in your wallet to cover network fees.
               {/* Do NOT promise free XRD here. server/src/routes/faucet.ts only records a

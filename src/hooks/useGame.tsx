@@ -89,6 +89,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const boardRef = useRef<Board | null>(null);
   const skipRef = useRef(false);
   const playRunRef = useRef(0);
+  // True from the tap until the replay ends. A ref, so every action below reads
+  // it at call time: while a batch is being replayed the page's board is behind
+  // the server's, and a roll, wild card, new board, abandon or refresh made from
+  // that stale picture would leave the two out of step.
+  const playingRef = useRef(false);
   useEffect(() => { boardRef.current = board; }, [board]);
 
   const clearPlayReport = useCallback(() => setPlayReport(null), []);
@@ -98,7 +103,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const clearError = useCallback(() => setError(null), []);
   const clearAchievements = useCallback(() => setAchievements([]), []);
 
-  const refresh = useCallback(async () => {
+  // Read the player and board from the server. `keepError` leaves a message
+  // already on screen in place (used after a failed action, to resync).
+  const load = useCallback(async (keepError = false) => {
     if (!account) return;
     setLoading(true);
     try {
@@ -107,7 +114,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       if (data.ok) {
         setPlayer(data.player);
         setBoard(data.board);
-        setError(null);
+        if (!keepError) setError(null);
       } else if (data.code === "guest_id_invalid") {
         // The stored guest id is not one this server issued — a self-minted
         // leftover, or one signed under a rotated key. Drop it so the UI falls
@@ -124,8 +131,15 @@ export function GameProvider({ children }: { children: ReactNode }) {
     setLoading(false);
   }, [account, disconnectGuest]);
 
+  // Not during a replay: it ends by drawing the server's own board and player.
+  const refresh = useCallback(async () => {
+    if (playingRef.current) return;
+    await load();
+  }, [load]);
+
   const newBoard = useCallback(async (opts?: { daily?: boolean }) => {
-    if (!account) return;
+    if (!account || playingRef.current) return;
+    setPlayReport(null);
     setLoading(true);
     try {
       const res = await apiFetch(`${API_URL}/game/${account}/board/new`, {
@@ -151,7 +165,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
   }, [account]);
 
   const roll = useCallback(async () => {
-    if (!account || rolling) return;
+    if (!account || rolling || playingRef.current) return;
+    setPlayReport(null);
     setRolling(true);
     try {
       const res = await apiFetch(`${API_URL}/game/${account}/board/roll`, { method: "POST" });
@@ -181,7 +196,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
   }, [account, rolling]);
 
   const useWild = useCallback(async (row: number, col: number) => {
-    if (!account) return;
+    if (!account || playingRef.current) return;
+    setPlayReport(null);
     setRolling(true);
     try {
       const res = await apiFetch(`${API_URL}/game/${account}/board/wild`, {
@@ -206,9 +222,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
   }, [account]);
 
   const playMyRolls = useCallback(async () => {
-    if (!account || rolling || playing) return;
+    if (!account || rolling || playingRef.current) return;
     const run = ++playRunRef.current;
     skipRef.current = false;
+    playingRef.current = true;
+    let failed = false;
     setPlaying(true);
     setRolling(true);
     setPlayReport(null);
@@ -226,10 +244,12 @@ export function GameProvider({ children }: { children: ReactNode }) {
         // The rolls are already played. What follows is only the show: redraw
         // the board one step at a time from where it stood.
         let shown = boardRef.current;
-        if (shown && steps.length > 0 && !prefersReducedMotion()) {
+        const reducedMotion = prefersReducedMotion();
+        if (shown && steps.length > 0 && !reducedMotion) {
           const stepMs = replayStepMs(steps.length);
           for (const step of steps) {
-            if (skipRef.current || playRunRef.current !== run) break;
+            // A hidden tab slows timers to a crawl; nobody is watching, so end the show.
+            if (skipRef.current || playRunRef.current !== run || document.hidden) break;
             shown = applyPlayStep(shown, step);
             setBoard(shown);
             setPlayCursor({ row: step.row, col: step.col });
@@ -241,6 +261,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
           setPlayer(data.player);
           setPlayCursor(null);
           setPlayReport({
+            at: Date.now(),
+            quiet: reducedMotion || skipRef.current,
             summary: data.summary,
             power_ups: Array.isArray(data.power_up_drops) ? data.power_up_drops.length : 0,
             reward_drops: Array.isArray(data.reward_drops) ? data.reward_drops : [],
@@ -250,20 +272,27 @@ export function GameProvider({ children }: { children: ReactNode }) {
           if (data.achievements?.length) setAchievements(data.achievements);
         }
       } else {
+        failed = true;
         setError(data.error ?? "Couldn't play your rolls.");
       }
     } catch {
-      setError("Couldn't play your rolls");
+      // The reply may have been lost after the server played the rolls.
+      failed = true;
+      setError("Couldn't play your rolls. Your board has been re-read from the game server.");
     }
     if (playRunRef.current === run) {
+      playingRef.current = false;
       setPlayCursor(null);
       setRolling(false);
       setPlaying(false);
+      // Whatever went wrong, show what the server holds, and keep the message.
+      if (failed) await load(true);
     }
-  }, [account, rolling, playing]);
+  }, [account, rolling, load]);
 
   const abandonBoard = useCallback(async () => {
-    if (!account) return;
+    if (!account || playingRef.current) return;
+    setPlayReport(null);
     setLoading(true);
     try {
       const res = await apiFetch(`${API_URL}/game/${account}/board/abandon`, { method: "POST" });
@@ -286,19 +315,20 @@ export function GameProvider({ children }: { children: ReactNode }) {
   }, [account]);
 
   useEffect(() => {
-    if (account) refresh();
+    // A replay belongs to the account that started it. Changing account ends
+    // it, so it cannot draw one player's steps onto another player's board.
+    playRunRef.current++;
+    playingRef.current = false;
+    if (account) load();
     else {
       setPlayer(null);
       setBoard(null);
     }
-    // A replay belongs to the account that started it. Changing account ends
-    // it, so it cannot draw one player's steps onto another player's board.
-    playRunRef.current++;
     setPlayCursor(null);
     setPlayReport(null);
     setPlaying(false);
     setRolling(false);
-  }, [account, refresh]);
+  }, [account, load]);
 
   return (
     <GameContext.Provider value={{

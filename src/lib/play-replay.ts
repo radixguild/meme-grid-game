@@ -36,3 +36,21 @@ export function applyPlayStep(board: Board, step: PlayStep): Board {
     rolls_used: board.rolls_used + 1,
   };
 }
+
+/** The most rolls one "Play my rolls" call plays. A copy of MAX_PLAY_ROLLS in
+ *  server/src/game/economy.ts (pinned by a test); the server enforces it. */
+export const PLAY_MAX_ROLLS = 128;
+
+/**
+ * The words on the "Play my rolls" button. The number is what the player holds
+ * now (ROLLS plus refunded rolls, up to one call's limit); a batch can play more
+ * than that when it earns a refunded roll on the way. With no roll to play and a
+ * wild card in hand, the button says what it will actually play.
+ */
+export function playButtonLabel(rolls: number, extraTurns: number, wildCards: number): string {
+  const held = Math.min(Math.max(0, rolls) + Math.max(0, extraTurns), PLAY_MAX_ROLLS);
+  if (held === 0 && wildCards > 0) {
+    return wildCards === 1 ? "Play my wild card" : `Play my wild cards (${wildCards})`;
+  }
+  return `Play my rolls (${held})`;
+}

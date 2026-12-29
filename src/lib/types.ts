@@ -167,6 +167,10 @@ export interface RewardDrop {
 
 /** What the page keeps from a "Play my rolls" reply to show the end summary. */
 export interface PlayReport {
+  /** When the batch ended (ms). The page uses it to tell a new report from one it has already shown. */
+  at: number;
+  /** True when the replay was skipped or motion is reduced: no confetti for this one. */
+  quiet: boolean;
   summary: PlaySummary;
   power_ups: number;
   reward_drops: RewardDrop[];

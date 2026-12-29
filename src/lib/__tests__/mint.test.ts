@@ -25,8 +25,8 @@ describe("mintState", () => {
     assert.equal(mintState({ nft_key: "ten_grids", wallet_collectible: true, mint_status: "skipped" }), "can_ask");
   });
 
-  test("a failed mint can be asked for again", () => {
-    assert.equal(mintState({ nft_key: "ten_grids", wallet_collectible: true, mint_status: "failed" }), "can_ask");
+  test("a failed mint says so, and is not shown as never asked for", () => {
+    assert.equal(mintState({ nft_key: "ten_grids", wallet_collectible: true, mint_status: "failed" }), "failed");
   });
 
   test("an asked-for mint reads as queued while it waits or runs", () => {

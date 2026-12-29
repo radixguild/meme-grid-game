@@ -63,7 +63,27 @@ describe("share text", () => {
     assert.equal(lines[1], "🟩🟩🟩🟩🟩🟩🟩🟩");
   });
 
-  test("the text makes no promise: no 'win' and no coin amount", () => {
-    assert.ok(!/win|prize|\$/i.test(shareText(done, "example.test")));
+  test("the text is built from numbers, the game's name and the host only, whatever the board", () => {
+    const types: CellType[] = ["normal", "double_score", "extra_turn", "wild", "rug_pull", "pepe_bonus", "otter", "diamond", "moon"];
+    const boards = [
+      done,
+      { grid: board(() => cell(null, false)), score: 0, rolls_used: 0, cells_completed: 0 },
+      { grid: board((r, c) => cell(types[(r * 8 + c) % types.length], true)), score: -45, rolls_used: 128, cells_completed: 64 },
+      { grid: board((r, c) => cell(types[c % types.length], (r + c) % 2 === 0)), score: 99999, rolls_used: 1, cells_completed: 32 },
+    ];
+    for (const b of boards) {
+      const [line, ...grid] = shareText(b, "example.test").split("\n");
+      // The line, with its numbers and the host taken out, is exactly these words.
+      assert.equal(
+        line.replace("example.test", "HOST").replace(/-?\d+/g, "N"),
+        `MEME GRID N/N · N ${b.rolls_used === 1 ? "roll" : "rolls"} · score N · HOST`,
+      );
+      // The grid is eight rows of eight emoji and no words at all.
+      assert.equal(grid.length, 8);
+      for (const row of grid) {
+        assert.equal(Array.from(row).length, 8);
+        assert.ok(!/[A-Za-z0-9$]/.test(row), row);
+      }
+    }
   });
 });

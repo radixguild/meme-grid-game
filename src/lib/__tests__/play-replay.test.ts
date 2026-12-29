@@ -5,7 +5,8 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { REPLAY_MAX_MS, applyPlayStep, replayStepMs } from "../play-replay";
+import { PLAY_MAX_ROLLS, REPLAY_MAX_MS, applyPlayStep, playButtonLabel, replayStepMs } from "../play-replay";
+import { MAX_PLAY_ROLLS } from "../../../server/src/game/economy";
 import type { Board, Cell, PlayStep } from "../types";
 
 function emptyBoard(): Board {
@@ -60,5 +61,23 @@ describe("replayStepMs", () => {
   test("a few steps are slow enough to see, and none means no wait", () => {
     assert.equal(replayStepMs(3), 70);
     assert.equal(replayStepMs(0), 0);
+  });
+});
+
+describe("the Play my rolls button", () => {
+  test("the page's limit is the server's", () => {
+    assert.equal(PLAY_MAX_ROLLS, MAX_PLAY_ROLLS);
+  });
+
+  test("counts the rolls held now: ROLLS plus refunded rolls, up to one call's limit", () => {
+    assert.equal(playButtonLabel(15, 0, 0), "Play my rolls (15)");
+    assert.equal(playButtonLabel(15, 2, 3), "Play my rolls (17)");
+    assert.equal(playButtonLabel(500, 0, 0), `Play my rolls (${MAX_PLAY_ROLLS})`);
+    assert.equal(playButtonLabel(0, 0, 0), "Play my rolls (0)");
+  });
+
+  test("with no roll to play and a wild card in hand, it says wild cards, not 0 rolls", () => {
+    assert.equal(playButtonLabel(0, 0, 1), "Play my wild card");
+    assert.equal(playButtonLabel(0, 0, 3), "Play my wild cards (3)");
   });
 });

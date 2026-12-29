@@ -18,6 +18,7 @@ import MobileRollBar from "@/components/MobileRollBar";
 import { useSound } from "@/hooks/useSound";
 import { apiFetch } from "@/lib/api";
 import { quartersComplete } from "@/lib/board-progress";
+import { playButtonLabel } from "@/lib/play-replay";
 import { shareText } from "@/lib/share";
 import type { PlayReport } from "@/lib/types";
 
@@ -35,7 +36,11 @@ export default function PlayPage() {
   // it off, so no other state change can cancel the timer and leave it running.
   const [confettiUntil, setConfettiUntil] = useState<number | null>(null);
   const showConfetti = confettiUntil !== null;
-  const burst = (ms: number) => setConfettiUntil(Date.now() + ms);
+  // No confetti at all for a player who asked for reduced motion.
+  const burst = (ms: number) => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    setConfettiUntil(Date.now() + ms);
+  };
   const [wildMode, setWildMode] = useState(false);
   // When the otter note went up, or null when none is showing.
   const [otterNoteAt, setOtterNoteAt] = useState<number | null>(null);
@@ -116,7 +121,7 @@ export default function PlayPage() {
     if (lastOutcome?.cellType === "otter" && lastOutcome.cellCompleted) setOtterNoteAt(Date.now());
   }, [lastOutcome]);
   useEffect(() => {
-    if (playReport?.otter) setOtterNoteAt(Date.now());
+    if (playReport?.otter && isFresh(playReport)) setOtterNoteAt(Date.now());
   }, [playReport]);
   useEffect(() => {
     if (otterNoteAt === null) return;
@@ -125,8 +130,9 @@ export default function PlayPage() {
   }, [otterNoteAt]);
 
   // A short burst when a quarter of the board completes. Not during "Play my
-  // rolls": that replay passes several quarters in a few seconds and ends with
-  // its own summary.
+  // rolls", and not for the board a batch has just left behind (a skipped or
+  // reduced-motion batch lands in one draw, with `playing` already false): that
+  // replay passes several quarters in a few seconds and ends with its own summary.
   const boardId = board?.id ?? null;
   const quartersNow = board ? quartersComplete(board.cells_completed) : 0;
   useEffect(() => {
@@ -135,22 +141,28 @@ export default function PlayPage() {
     if (before && before.boardId === boardId && before.quarters === quartersNow) return;
     setQuarterMark({ boardId, quarters: quartersNow });
     if (!before || before.boardId !== boardId || quartersNow <= before.quarters || playing || quartersNow === 4) return;
+    if (playReport && isFresh(playReport)) return;
     sound.playCombo();
     burst(1500);
     // `quarterMark` is read, not watched: this runs when the board or its quarter count changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boardId, quartersNow]);
 
-  // The end of a "Play my rolls" batch.
+  // The end of a "Play my rolls" batch. The report lives in the game provider,
+  // so it is still there when the player comes back to this page: the sound and
+  // confetti are for a report that has just landed, not one already shown.
   useEffect(() => {
-    if (!playReport) return;
+    if (!playReport || !isFresh(playReport)) return;
     if (playReport.summary.board_completed) {
       sound.playBoardComplete();
-      burst(4000);
+      if (!playReport.quiet) burst(4000);
     } else {
       sound.playCombo();
     }
   }, [playReport, sound]);
+
+  // Leaving the page puts the summary away.
+  useEffect(() => () => clearPlayReport(), [clearPlayReport]);
 
   useEffect(() => {
     if (!copied) return;
@@ -290,6 +302,8 @@ export default function PlayPage() {
   // misses. So those stay visual, and this narrates them.
   const announcement = error
     ? error
+    : playReport
+      ? playReportSentence(playReport)
     : lastOutcome
       ? [
           lastOutcome.message,
@@ -319,9 +333,11 @@ export default function PlayPage() {
         {announcement}
       </div>
       {showConfetti && <Confetti />}
-      {/* A small note pinned to the top of the window, gone after two seconds.
-          It takes no clicks and covers no part of the board. What the otter pays
-          is XP: 30 against a normal square's 10. No coin gift depends on it. */}
+      {/* A small note pinned near the top of the window, gone after two seconds.
+          It takes no clicks, so it never blocks play; when the board is scrolled
+          under it, it sits over one row of the board for those two seconds. What
+          the otter pays is XP: 30 against a normal square's 10. No coin gift
+          depends on it. */}
       {otterNoteAt !== null && (
         <div className="pointer-events-none fixed inset-x-0 top-[4.5rem] z-50 flex justify-center px-4">
           <div className="animate-slide-up flex items-center gap-2 rounded-full border border-purple-400/50 bg-purple-700/95 px-4 py-1.5 text-sm text-white shadow-lg shadow-purple-500/30">
@@ -454,7 +470,7 @@ export default function PlayPage() {
               wildMode={wildMode}
               xRayActive={(board.xray_remaining ?? 0) > 0}
               onWildClick={async (row, col) => {
-                if (wildMode) {
+                if (wildMode && !playing) {
                   setWildMode(false);
                   sound.playWildCard();
                   await useWild(row, col);
@@ -487,7 +503,7 @@ export default function PlayPage() {
                   disabled={rolling || (!canRoll && board.wild_cards === 0)}
                   className="flex-1 rounded-lg border border-cyan-500/40 bg-cyan-600/20 px-4 py-2.5 text-sm font-bold text-cyan-200 transition-colors hover:bg-cyan-600/30 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  ▶ Play my rolls ({Math.min(player.meme_balance + board.extra_turns, PLAY_MAX_ROLLS)})
+                  ▶ {playButtonLabel(player.meme_balance, board.extra_turns, board.wild_cards)}
                 </button>
               )}
               <CopyResultButton onCopy={copyResult} copied={copied} />
@@ -526,17 +542,21 @@ export default function PlayPage() {
             {board.wild_cards > 0 && (
               <button
                 onClick={() => setWildMode(!wildMode)}
-                className={`px-4 py-2 rounded-lg text-sm font-medium border transition-all ${wildMode ? "bg-purple-600/40 border-purple-400 text-white" : "bg-purple-600/20 text-purple-300 border-purple-500/40 hover:bg-purple-600/30"}`}
+                disabled={playing}
+                className={`disabled:cursor-not-allowed disabled:opacity-40 px-4 py-2 rounded-lg text-sm font-medium border transition-all ${wildMode ? "bg-purple-600/40 border-purple-400 text-white" : "bg-purple-600/20 text-purple-300 border-purple-500/40 hover:bg-purple-600/30"}`}
               >
                 🃏 {wildMode ? "Selecting..." : `Wild Card (${board.wild_cards})`}
               </button>
             )}
 
             {/* Power-ups */}
-            <PowerUpBar onUse={() => refresh()} boardActive={true} onRefresh={refresh} />
+            {/* Power-ups, the wild card and Abandon are locked while a batch is
+                replayed: the rolls are already played on the server, and the
+                board on screen has not caught up with it yet. */}
+            <PowerUpBar onUse={() => refresh()} boardActive={true} onRefresh={refresh} locked={playing} />
 
             {/* Abandon */}
-            <button onClick={abandonBoard} className="text-xs text-gray-400 hover:text-red-400 transition-colors">
+            <button onClick={abandonBoard} disabled={playing} className="text-xs text-gray-400 hover:text-red-400 transition-colors disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-gray-400">
               Abandon Board
             </button>
           </div>
@@ -588,9 +608,9 @@ export default function PlayPage() {
   );
 }
 
-/** The most rolls one "Play my rolls" call plays. Mirrors MAX_PLAY_ROLLS in
- *  server/src/db/queries/turns.ts; the server enforces it. */
-const PLAY_MAX_ROLLS = 128;
+/** A report that landed in the last moment, as against one this page has
+ *  already shown and is drawing again after the player came back to it. */
+const isFresh = (report: PlayReport) => Date.now() - report.at < 1500;
 
 function CopyResultButton({ onCopy, copied }: { onCopy: () => void; copied: "yes" | "failed" | null }) {
   return (
@@ -629,6 +649,19 @@ const STOP_TEXT: Record<PlayReport["summary"]["stopped"], string> = {
   out_of_rolls: "Out of ROLLS. Your board is saved.",
   limit: "Stopped at the most one tap plays. Tap again to go on.",
 };
+
+/** The summary as one sentence, for the page's always-mounted live region. */
+function playReportSentence(report: PlayReport): string {
+  const s = report.summary;
+  return [
+    `Played ${s.rolls_played} ${s.rolls_played === 1 ? "roll" : "rolls"}`,
+    s.wild_cards_played > 0 ? `${s.wild_cards_played} wild ${s.wild_cards_played === 1 ? "card" : "cards"}` : null,
+    `${s.squares_completed} ${s.squares_completed === 1 ? "square" : "squares"} finished`,
+    `${s.score_gained >= 0 ? "+" : ""}${s.score_gained} score`,
+    `+${s.xp_gained} XP`,
+    STOP_TEXT[s.stopped],
+  ].filter(Boolean).join(", ");
+}
 
 function PlaySummaryCard({ report, onDismiss }: { report: PlayReport; onDismiss: () => void }) {
   const s = report.summary;

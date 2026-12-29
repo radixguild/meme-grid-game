@@ -94,14 +94,14 @@ export default function Home() {
         <div className="max-w-4xl mx-auto grid grid-cols-1 sm:grid-cols-3 gap-6">
           <FeatureCard
             emoji="🎲"
-            title="Roll & Win"
+            title="Roll & Reveal"
             description={`Roll the dice, complete the 8x8 grid. ${CELL_TYPE_COUNT} cell types with unique rewards — every roll gives XP.`}
             color="from-green-500/10 to-green-500/5"
             border="border-green-500/20"
           />
           <FeatureCard
             emoji="💎"
-            title="Combos & Jackpots"
+            title="Combos & Lines"
             description="Complete rows, columns, diagonals for combo multipliers up to x4. Chase the BLACKOUT for +500 points!"
             color="from-yellow-500/10 to-yellow-500/5"
             border="border-yellow-500/20"

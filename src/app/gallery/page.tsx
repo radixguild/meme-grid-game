@@ -193,7 +193,7 @@ export default function GalleryPage() {
 }
 
 function MintControl({ state, isGuest, busy, note, onAsk }: {
-  state: "app_only" | "locked" | "minted" | "queued" | "can_ask";
+  state: "app_only" | "locked" | "minted" | "queued" | "can_ask" | "failed";
   isGuest: boolean;
   busy: boolean;
   note: { text: string; ok: boolean } | null;
@@ -205,7 +205,10 @@ function MintControl({ state, isGuest, busy, note, onAsk }: {
       {state === "locked" && <span className="text-gray-500">Can be minted to a wallet once collected.</span>}
       {state === "minted" && <span className="text-green-400">✓ In your wallet</span>}
       {state === "queued" && <span className="text-cyan-400">Mint queued</span>}
-      {state === "can_ask" && (
+      {state === "failed" && !isGuest && (
+        <p className="mb-1 text-amber-400">The last try to mint this did not go through.</p>
+      )}
+      {(state === "can_ask" || state === "failed") && (
         isGuest ? (
           <span className="text-gray-500">Connect a wallet to mint this. Guest awards stay in the game.</span>
         ) : (
@@ -214,7 +217,7 @@ function MintControl({ state, isGuest, busy, note, onAsk }: {
             disabled={busy}
             className="w-full rounded border border-purple-500/40 bg-purple-600/20 px-2 py-1.5 text-[11px] font-medium text-purple-200 hover:bg-purple-600/30 disabled:opacity-50"
           >
-            {busy ? "Asking…" : "Mint to my wallet"}
+            {busy ? "Asking…" : state === "failed" ? "Ask again" : "Mint to my wallet"}
           </button>
         )
       )}

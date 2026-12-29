@@ -16,6 +16,7 @@ import {
   treatLine,
 } from "../board-progress";
 import { checkMilestone } from "../../../server/src/game/powerup-drops";
+import { POWER_UPS } from "../../../server/src/game/powerups";
 
 describe("treat track", () => {
   test("treats sit exactly where the server pays a power-up", () => {
@@ -25,6 +26,14 @@ describe("treat track", () => {
     }
     assert.deepEqual(TREATS.map((t) => t.at), serverCounts);
     assert.deepEqual(serverCounts, [8, 16, 24, 32, 48, 56]);
+  });
+
+  test("each treat is named as the power-up the server gives there", () => {
+    for (const treat of TREATS) {
+      const drop = checkMilestone(treat.at);
+      assert.ok(drop, `the server pays at ${treat.at}`);
+      assert.equal(treat.name, POWER_UPS[drop.type].name, `treat at ${treat.at}`);
+    }
   });
 
   test("next treat counts down to the nearest one ahead", () => {

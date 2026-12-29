@@ -16,7 +16,7 @@ import { processRoll, processWild, type RollOutcome } from "../../game/engine";
 import { validateRoll } from "../../game/state-machine";
 import { rollForDrop, checkMilestone } from "../../game/powerup-drops";
 import { checkMilestoneRewards, type RewardDrop } from "../../game/rewards";
-import { ROLL_COST } from "../../game/economy";
+import { ROLL_COST, MAX_PLAY_ROLLS } from "../../game/economy";
 import { GRID_SIZE, type Cell } from "../../game/grid";
 import type { NftDef } from "../../game/nfts";
 
@@ -214,8 +214,8 @@ export function wildOnce(address: string, row: unknown, col: unknown): TurnResul
 
 // ── "Play my rolls" ─────────────────────────────────────────────────────
 
-/** A board takes at most 128 hits (64 squares, 2 hits each), so no call needs more. */
-export const MAX_PLAY_ROLLS = 128;
+// The most dice rolls one call plays lives in game/economy.ts.
+export { MAX_PLAY_ROLLS };
 
 /**
  * Where "Play my rolls" puts a wild card: the unfinished square that still

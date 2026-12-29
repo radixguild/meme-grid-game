@@ -17,15 +17,18 @@ export interface UnlockedNft {
  * - "app_only": a record in the app; it cannot be minted.
  * - "minted": the item is in the wallet.
  * - "queued": the player asked and the mint is waiting or running.
- * - "can_ask": unlocked, mintable, and not asked for (or an earlier try gave up).
+ * - "can_ask": unlocked, mintable, and not asked for.
+ * - "failed": the player asked and the last try did not go through. Asking again
+ *   is allowed; the server answers whether it is still retrying, queued it
+ *   again, or says when it can next be asked for.
  */
-export type MintState = "app_only" | "minted" | "queued" | "can_ask";
+export type MintState = "app_only" | "minted" | "queued" | "can_ask" | "failed";
 
 export function mintState(nft: UnlockedNft): MintState {
   if (!nft.wallet_collectible) return "app_only";
   if (nft.minted_on_chain || nft.mint_status === "minted") return "minted";
   if (nft.mint_status === "pending" || nft.mint_status === "minting") return "queued";
-  // No row, "skipped" (never asked, or queued before mints went on request) or
-  // "failed": asking is allowed, and the server answers what happened.
+  if (nft.mint_status === "failed") return "failed";
+  // No row, or "skipped" (never asked, or queued before mints went on request).
   return "can_ask";
 }

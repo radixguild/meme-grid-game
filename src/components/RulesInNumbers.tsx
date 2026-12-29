@@ -19,8 +19,9 @@ type GiftTable =
  * The dice chances and the coin gift rule, stated as numbers.
  *
  * The dice table is a copy of the server's (pinned by a test). The gift table
- * is read from GET /api/vault/config, which returns the list the game applies,
- * so this shows the rule in force and nothing is typed here by hand.
+ * is read from GET /api/vault/config, which returns the list the game applies
+ * and whether any of each coin is left, so this shows the rule in force, only
+ * for a coin that can still be given, and nothing is typed here by hand.
  *
  * Wording: a gift is described as a fixed amount for a finished-board count.
  * Nothing here says a gift is "won", and nothing promises that a coin has value.
@@ -40,7 +41,9 @@ export default function RulesInNumbers() {
         }
         const rows: GiftRow[] = [];
         for (const c of data.configs) {
-          if (c?.trigger_type !== "milestone" || !Array.isArray(c.milestones)) continue;
+          // `funded` is false when none of the coin is left: the game gives nothing
+          // for it, so its rows are not shown.
+          if (c?.trigger_type !== "milestone" || c.funded !== true || !Array.isArray(c.milestones)) continue;
           for (const m of c.milestones) {
             if (typeof m?.boards === "number" && typeof m?.amount === "number") {
               rows.push({ token: String(c.token_name), boards: m.boards, amount: m.amount });
@@ -87,7 +90,7 @@ export default function RulesInNumbers() {
         <h3 className="mb-2 text-sm font-bold text-gray-100">Coin gifts are fixed, not drawn</h3>
         <p className="text-xs text-gray-400">
           A coin gift depends on one thing: how many boards a wallet has finished. No dice face, square
-          type or score changes it, and nothing is drawn at random.
+          type, score or leaderboard place changes it, and nothing is drawn at random.
         </p>
 
         <div className="mt-2">

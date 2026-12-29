@@ -8,7 +8,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { DICE_ODDS, LEVELS, LEVEL_UP_ROLLS } from "../game-config";
-import { LEVELS as SERVER_LEVELS } from "../../../server/src/game/levels";
+import { LEVELS as SERVER_LEVELS, LEVEL_UP_ROLLS as SERVER_LEVEL_UP_ROLLS } from "../../../server/src/game/levels";
 import { DICE_LABELS, DICE_WEIGHTS } from "../../../server/src/game/dice";
 
 describe("page copies of server tables", () => {
@@ -19,8 +19,9 @@ describe("page copies of server tables", () => {
     );
   });
 
-  test("only level 2 pays rolls, and it pays 25", () => {
-    assert.deepEqual(LEVEL_UP_ROLLS, { 2: 25 });
+  test("the level-up rolls match the server's: only level 2 pays, and it pays 25", () => {
+    assert.deepEqual(LEVEL_UP_ROLLS, SERVER_LEVEL_UP_ROLLS);
+    assert.deepEqual(SERVER_LEVEL_UP_ROLLS, { 2: 25 });
   });
 
   test("the dice chances and bonus XP match the server's", () => {
