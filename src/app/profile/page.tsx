@@ -87,7 +87,13 @@ export default function ProfilePage() {
 
       {/* Achievements */}
       <div className="bg-[var(--bg-card)] rounded-xl border border-gray-700/40 p-4">
-        <h2 className="text-lg font-bold mb-3">Achievements</h2>
+        <h2 className="text-lg font-bold mb-1">Achievements</h2>
+        {/* An achievement is a record in the game. It used to carry a "+ NFT"
+            tag, from when every unlock was minted to the wallet unasked. */}
+        <p className="text-xs text-gray-500 mb-3">
+          Records in the game. First Grid and Grid Master can also be minted to your wallet, when you
+          ask, from the <a href="/gallery" className="underline hover:text-gray-300">Gallery</a>.
+        </p>
         {achievements.length === 0 ? (
           <p className="text-sm text-gray-500">No achievements yet. Start playing to unlock them!</p>
         ) : (
@@ -96,7 +102,7 @@ export default function ProfilePage() {
               <div key={a.achievement_key} className="flex items-center justify-between py-2 border-b border-gray-800/50 last:border-0">
                 <div>
                   <span className="font-medium text-sm">{a.achievement_name}</span>
-                  {a.nft_key && <span className="text-xs text-purple-400 ml-2">+ NFT</span>}
+                  {a.nft_key && <span className="text-xs text-purple-400 ml-2">+ award</span>}
                 </div>
                 <span className="text-xs text-cyan-400">+{a.xp_awarded} XP</span>
               </div>

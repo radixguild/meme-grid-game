@@ -104,6 +104,47 @@ body {
 .animate-score-pop { animation: score-pop 0.4s ease-out; }
 .animate-confetti-fall { animation: confetti-fall 2s ease-in forwards; }
 
+/* The 2.5D board: CSS transforms only, no 3D library.
+   - .board-tilt leans the whole board back a few degrees.
+   - .tile is a two-faced card; .is-flipped turns it over to show its part of
+     the board picture.
+   - .animate-tile-tilt rocks a square that was hit but not finished. */
+.board-stage { perspective: 1100px; }
+.board-tilt { transform: rotateX(5deg); transform-origin: 50% 100%; }
+
+.tile { perspective: 320px; }
+.tile-inner {
+  position: absolute;
+  inset: 0;
+  display: block;
+  transform-style: preserve-3d;
+  transition: transform 0.45s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+.tile-inner.is-flipped { transform: rotateY(180deg); }
+.tile-face {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.tile-back { transform: rotateY(180deg); }
+
+@keyframes tile-tilt {
+  0% { transform: rotateX(0deg) rotateY(0deg); }
+  30% { transform: rotateX(18deg) rotateY(-14deg); }
+  65% { transform: rotateX(-10deg) rotateY(10deg); }
+  100% { transform: rotateX(0deg) rotateY(0deg); }
+}
+.animate-tile-tilt { animation: tile-tilt 0.35s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .board-tilt { transform: none; }
+  .tile-inner { transition: none; }
+  .animate-tile-tilt { animation: none; }
+}
+
 @keyframes ticker {
   0% { transform: translateX(0); }
   100% { transform: translateX(-50%); }

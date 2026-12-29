@@ -214,8 +214,8 @@ export default function ShopPage() {
               ROLLS has no monetary value outside the game.
             </p>
             <p className="text-[11px] text-yellow-500/70 leading-relaxed mt-2">
-              Players earn meme-coin drops and NFT rewards through gameplay &mdash;
-              lucky drops, milestones, and tournaments.
+              Buying ROLLS buys play. Coin gifts, when one is loaded, are fixed amounts for
+              finished boards and are never drawn at random; the rule is on the How To Play page.
               Note: you need a small amount of XRD in your wallet to cover network fees.
               {/* Do NOT promise free XRD here. server/src/routes/faucet.ts only records a
                   'pending' claim — the XRD send is an unimplemented TODO and there is no
@@ -256,7 +256,8 @@ export default function ShopPage() {
 
           <div className="text-xs text-gray-500 leading-relaxed text-center">
             Your ROLLS balance is unaffected and the game is fully playable with it.
-            Leveling up still pays ROLLS &mdash; daily streaks unlock power-ups, not ROLLS.
+            Reaching level 2 pays 25 ROLLS, once; later levels pay none. Daily streaks unlock
+            power-ups, not ROLLS.
           </div>
 
           {/* Phase indicator */}
@@ -318,11 +319,11 @@ export default function ShopPage() {
           <li>
             1. {isPhase2
               ? `Buy ROLLS with XRD (${xrdPerRoll} XRD = 1 ROLL)`
-              : "Get ROLLS from your starting balance and by leveling up (buying is paused)"}
+              : "Get ROLLS from your starting balance and the one-time level 2 bonus (buying is paused)"}
           </li>
           <li>2. Start a board &mdash; {BOARD_COST_LABEL}</li>
           <li>3. Each dice roll costs 1 ROLLS</li>
-          <li>4. Complete the grid to earn XP and unlock NFTs</li>
+          <li>4. Complete the grid to earn XP and unlock awards</li>
         </ul>
       </div>
     </div>

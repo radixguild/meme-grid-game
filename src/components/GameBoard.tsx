@@ -2,6 +2,9 @@
 import { useEffect, useRef } from "react";
 import type { Cell } from "@/lib/types";
 import { GRID_SIZE } from "@/lib/constants";
+import { BOARD_PICTURE } from "@/lib/game-config";
+import { TREATS, quarterStatus, treatLine } from "@/lib/board-progress";
+import { cn } from "@/lib/utils";
 import GameCell from "./GameCell";
 
 interface GameBoardProps {
@@ -26,10 +29,11 @@ export default function GameBoard({ grid, lastHitRow, lastHitCol, wildMode, xRay
     const first = gridRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])");
     first?.focus();
   }, [wildMode]);
-  // Count completed cells per row/col for near-completion highlights
+
   const completedCells = grid.flat().filter((c) => c.completed).length;
   const totalCells = GRID_SIZE * GRID_SIZE;
-  const progressPercent = Math.round((completedCells / totalCells) * 100);
+  const boardDone = completedCells === totalCells;
+  const quarters = quarterStatus(completedCells);
 
   return (
     // p-1.5 below sm: 8 columns cannot reach the 44px tap-target minimum on a
@@ -38,40 +42,77 @@ export default function GameBoard({ grid, lastHitRow, lastHitCol, wildMode, xRay
     // leaving ~35px cells. Trimming both to phone sizes buys back ~5px per cell,
     // which matters most in wild-card mode, where all 64 become real tap targets.
     <div className="neon-border rounded-xl p-1.5 sm:p-3 bg-[var(--bg-card)] max-w-[640px] mx-auto">
-      {/* Progress bar above grid */}
-      <div className="flex items-center gap-2 mb-2">
-        <div className="flex-1 h-1.5 bg-gray-800 rounded-full overflow-hidden">
-          <div
-            className="h-full bg-gradient-to-r from-green-500 to-cyan-400 rounded-full transition-all duration-500"
-            style={{ width: `${progressPercent}%` }}
-          />
+      {/* The four quarters: sixteen squares each, filled in the order squares
+          are finished. The ticks are the treats (a power-up from the server at
+          8, 16, 24, 32, 48 and 56 squares). */}
+      <div className="mb-2">
+        <ol className="flex gap-1" aria-label="Board progress in four quarters">
+          {quarters.map((q, i) => {
+            const from = i * q.size;
+            return (
+              <li key={q.name} className="min-w-0 flex-1" aria-label={`${q.name}: ${q.done} of ${q.size} squares`}>
+                <div className="relative h-1.5 overflow-hidden rounded-full bg-gray-800">
+                  <div
+                    className={cn("h-full rounded-full transition-all duration-500", q.complete ? "bg-green-400" : "bg-gradient-to-r from-green-500 to-cyan-400")}
+                    style={{ width: `${(q.done / q.size) * 100}%` }}
+                  />
+                  {TREATS.filter((t) => t.at > from && t.at <= from + q.size).map((t) => (
+                    <span
+                      key={t.at}
+                      className={cn("absolute top-0 h-full w-0.5", completedCells >= t.at ? "bg-gray-900/70" : "bg-yellow-400")}
+                      style={{ left: `calc(${((t.at - from) / q.size) * 100}% - 2px)` }}
+                    />
+                  ))}
+                </div>
+                <div className={cn("mt-0.5 truncate text-[9px] sm:text-[10px]", q.complete ? "text-green-400" : q.current ? "text-gray-200" : "text-gray-500")}>
+                  {q.complete ? "✓ " : ""}{q.name}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        <div className="mt-1 flex items-center justify-between gap-2 text-[10px] sm:text-xs">
+          <span className="min-w-0 truncate text-yellow-300/90">{treatLine(completedCells)}</span>
+          <span className="shrink-0 text-gray-500">{completedCells}/{totalCells}</span>
         </div>
-        <span className="text-[10px] text-gray-500 shrink-0">{progressPercent}%</span>
       </div>
 
-      {/* Grid */}
-      <div
-        ref={gridRef}
-        role={wildMode ? "group" : undefined}
-        aria-label={wildMode ? "Choose a cell to complete with your wild card" : undefined}
-        className="grid gap-1 sm:gap-1.5"
-        style={{ gridTemplateColumns: `repeat(${GRID_SIZE}, minmax(0, 72px))` }}
-      >
-        {grid.map((row, r) =>
-          row.map((cell, c) => (
-            <GameCell
-              key={`${r}-${c}`}
-              cell={cell}
-              row={r}
-              col={c}
-              isLastHit={r === lastHitRow && c === lastHitCol}
-              wildMode={wildMode}
-              xRayActive={xRayActive}
-              onWildClick={onWildClick}
-            />
-          ))
-        )}
+      {/* Grid. `board-tilt` leans the board back a few degrees (CSS only, off
+          for people who ask for reduced motion). */}
+      <div className="board-stage">
+        <div
+          ref={gridRef}
+          role={wildMode ? "group" : undefined}
+          aria-label={wildMode ? "Choose a cell to complete with your wild card" : undefined}
+          className="board-tilt grid gap-1 sm:gap-1.5"
+          style={{ gridTemplateColumns: `repeat(${GRID_SIZE}, minmax(0, 72px))` }}
+        >
+          {grid.map((row, r) =>
+            row.map((cell, c) => (
+              <GameCell
+                key={`${r}-${c}`}
+                cell={cell}
+                row={r}
+                col={c}
+                isLastHit={r === lastHitRow && c === lastHitCol}
+                wildMode={wildMode}
+                xRayActive={xRayActive}
+                onWildClick={onWildClick}
+                picture={BOARD_PICTURE.src}
+                showMark={!boardDone}
+              />
+            ))
+          )}
+        </div>
       </div>
+
+      {/* The picture in the repository is a stand-in. Say so on the board, so
+          nobody takes it for the art. */}
+      {BOARD_PICTURE.placeholder && (
+        <p className="mt-2 text-center text-[10px] text-gray-500">
+          Finished squares uncover a picture. This one is a placeholder, not final art.
+        </p>
+      )}
     </div>
   );
 }

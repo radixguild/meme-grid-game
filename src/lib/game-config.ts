@@ -33,18 +33,51 @@ export const CELL_CONFIG: Record<CellType, CellConfig> = {
  */
 export const CELL_TYPE_COUNT = Object.keys(CELL_CONFIG).length;
 
+// Mirrors LEVELS in server/src/game/levels.ts, which is what the server uses.
+// src/lib/__tests__/game-config.test.ts pins the two together. Only level 2
+// pays rolls (25); the later levels are for show.
 export const LEVELS = [
   { level: 1, name: "Normie", emoji: "\ud83d\udc64", xp: 0 },
   { level: 2, name: "Lurker", emoji: "\ud83d\udc40", xp: 2000 },
-  { level: 3, name: "Degen", emoji: "\ud83c\udfb0", xp: 6000 },
-  { level: 4, name: "Diamond Hands", emoji: "\ud83d\udc8e", xp: 15000 },
-  { level: 5, name: "Whale", emoji: "\ud83d\udc33", xp: 30000 },
-  { level: 6, name: "Chad", emoji: "\ud83d\uddff", xp: 55000 },
-  { level: 7, name: "Gigabrain", emoji: "\ud83e\udde0", xp: 90000 },
-  { level: 8, name: "Based", emoji: "\ud83c\udfe2", xp: 140000 },
-  { level: 9, name: "Sigma", emoji: "\u26a1", xp: 210000 },
-  { level: 10, name: "Meme Lord", emoji: "\ud83d\udc51", xp: 300000 },
+  { level: 3, name: "Degen", emoji: "\ud83c\udfb0", xp: 15000 },
+  { level: 4, name: "Diamond Hands", emoji: "\ud83d\udc8e", xp: 30000 },
+  { level: 5, name: "Whale", emoji: "\ud83d\udc33", xp: 50000 },
+  { level: 6, name: "Chad", emoji: "\ud83d\uddff", xp: 75000 },
+  { level: 7, name: "Gigabrain", emoji: "\ud83e\udde0", xp: 125000 },
+  { level: 8, name: "Based", emoji: "\ud83c\udfe2", xp: 200000 },
+  { level: 9, name: "Sigma", emoji: "\u26a1", xp: 300000 },
+  { level: 10, name: "Meme Lord", emoji: "\ud83d\udc51", xp: 500000 },
 ];
+
+/** Rolls paid on reaching a level. Mirrors LEVEL_UP_ROLLS in server/src/db/queries/players.ts. */
+export const LEVEL_UP_ROLLS: Record<number, number> = { 2: 25 };
+
+/**
+ * The dice: chances out of 100 and the bonus XP each face adds. Mirrors
+ * DICE_WEIGHTS and DICE_LABELS in server/src/game/dice.ts (pinned by
+ * src/lib/__tests__/game-config.test.ts). The face never decides which square
+ * is hit or whether it is hit: every roll adds one hit to one unfinished square.
+ */
+export const DICE_ODDS = [
+  { value: 1, chance: 30, bonusXp: 0 },
+  { value: 2, chance: 25, bonusXp: 5 },
+  { value: 3, chance: 20, bonusXp: 10 },
+  { value: 4, chance: 13, bonusXp: 25 },
+  { value: 5, chance: 8, bonusXp: 50 },
+  { value: 6, chance: 4, bonusXp: 100 },
+];
+
+/**
+ * The picture a board uncovers as its squares are finished.
+ *
+ * PLACEHOLDER: this is not final art. Pictures are the owner's to make or
+ * choose; swap `src` (and set `placeholder` to false) when one is ready.
+ */
+export const BOARD_PICTURE = {
+  src: "/pictures/placeholder.svg",
+  placeholder: true,
+  alt: "Placeholder picture, not final art",
+};
 
 export const DICE_FACES = ["\u2680", "\u2681", "\u2682", "\u2683", "\u2684", "\u2685"];
 

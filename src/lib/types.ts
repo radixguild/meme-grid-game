@@ -121,6 +121,58 @@ export interface NftDef {
    * catalog if the API is behind the frontend.
    */
   obtainable?: boolean;
+  /**
+   * True for the kinds that can be minted to a wallet, on the player's request.
+   * Every other kind is a record in the app only. Optional for the same reason
+   * as `obtainable`: an older server omits it, and then no mint button shows.
+   */
+  wallet_collectible?: boolean;
+}
+
+/** One step of a "Play my rolls" batch (server/src/db/queries/turns.ts). */
+export interface PlayStep {
+  kind: "roll" | "wild";
+  row: number;
+  col: number;
+  dice: number;
+  hits: number;
+  completed: boolean;
+  /** The square's type once finished; null while it is still hidden. */
+  type: CellType | null;
+  score: number;
+  xp: number;
+  cells_completed: number;
+}
+
+export interface PlaySummary {
+  rolls_played: number;
+  wild_cards_played: number;
+  rolls_spent: number;
+  squares_completed: number;
+  score_gained: number;
+  xp_gained: number;
+  lines: number;
+  patterns: number;
+  board_completed: boolean;
+  stopped: "board_complete" | "out_of_rolls" | "limit";
+}
+
+/** A fixed coin gift recorded for the player (server/src/game/rewards.ts). */
+export interface RewardDrop {
+  token_name: string;
+  amount: number;
+  trigger_type: string;
+  trigger_detail: string;
+}
+
+/** What the page keeps from a "Play my rolls" reply to show the end summary. */
+export interface PlayReport {
+  summary: PlaySummary;
+  power_ups: number;
+  reward_drops: RewardDrop[];
+  leveled_up: { new_level: number; level_name: string; level_emoji: string } | null;
+  /** True when the batch finished the board's otter square. */
+  otter: boolean;
 }
 
 export interface LeaderboardEntry {

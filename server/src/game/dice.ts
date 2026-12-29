@@ -3,7 +3,7 @@
 
 import { randomIndex } from "./secure-random";
 
-const DICE_WEIGHTS = [
+export const DICE_WEIGHTS = [
   { value: 1, weight: 30 },
   { value: 2, weight: 25 },
   { value: 3, weight: 20 },
@@ -23,7 +23,7 @@ export interface DiceResult {
   bonusXp: number;
 }
 
-const DICE_LABELS: Record<number, { label: string; bonusXp: number }> = {
+export const DICE_LABELS: Record<number, { label: string; bonusXp: number }> = {
   // NOT "Miss". The die does not decide whether a cell is hit — engine.ts advances
   // the cell on every roll regardless of value (see docs/GAME-DESIGN-REVIEW.md §1.3),
   // so labelling a 1 as a miss told the player something that did not happen. What a

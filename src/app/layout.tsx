@@ -13,7 +13,7 @@ export const metadata: Metadata = {
   title: "MEME GRID | Web3 Dice Game on Radix",
   // NFT counts here must be the EARNABLE count, not the 23-entry catalog size —
   // 10 catalog entries have unlock conditions that are not implemented.
-  description: `Roll dice, complete the 8x8 grid, earn ROLLS and collect achievement NFTs. ${CELL_TYPE_COUNT} cell types, combo bonuses, power-ups, and ${OBTAINABLE_NFT_COUNT} NFTs to earn.`,
+  description: `Roll dice, complete the 8x8 grid, uncover its picture and collect awards. ${CELL_TYPE_COUNT} cell types, combo bonuses, power-ups, and ${OBTAINABLE_NFT_COUNT} awards to earn.`,
   keywords: ["meme", "grid", "game", "radix", "web3", "dice", "nft", "defi"],
   icons: {
     icon: [
@@ -28,14 +28,14 @@ export const metadata: Metadata = {
   },
   openGraph: {
     title: "MEME GRID — Web3 Dice Game on Radix",
-    description: "Roll dice, complete the grid, earn ROLLS and collect legendary NFTs.",
+    description: "Roll dice, complete the grid, uncover the picture and collect awards.",
     type: "website",
     siteName: "MEME GRID",
   },
   twitter: {
     card: "summary_large_image",
     title: "MEME GRID — Web3 Dice Game",
-    description: `8x8 grid, ${CELL_TYPE_COUNT} cell types, combos up to x4, ${OBTAINABLE_NFT_COUNT} NFTs to earn. Play now on Radix.`,
+    description: `8x8 grid, ${CELL_TYPE_COUNT} cell types, combos up to x4, ${OBTAINABLE_NFT_COUNT} awards to earn. Play now on Radix.`,
   },
 };
 

@@ -70,6 +70,27 @@ Each line is backed by a test under `server/src/`; none has run on the live site
   Gateway and records nothing unless it is committed as a success and, for a coin whose resource
   address is on record, each player's account received at least the owed amount in it. A coin with
   no resource address on record is recorded on the commit alone, and the reply names it.
+- **The page (not yet deployed).** Backed by tests under `src/lib/__tests__/` for the numbers and
+  the text, and by one local browser run as a guest for the look; no wallet was connected in that run.
+  - A **"Play my rolls"** button plays every roll the player holds in one request, replays the
+    steps quickly (it can be skipped) and ends with a summary.
+  - A finished square **flips over to show its part of a picture**, and the board leans back a few
+    degrees. This is CSS only. **The picture in the repository is a placeholder, not final art**
+    (`public/pictures/placeholder.svg`), and the board says so.
+  - The board shows **four named quarters** of sixteen squares each, counted by squares finished,
+    and a line **"Next treat in N squares"** for the power-ups the server already gives at 8, 16,
+    24, 32, 48 and 56 squares.
+  - A **"Copy result"** button copies the board as an emoji grid plus one line of text. A square
+    that is not finished is shown dark.
+  - The **otter pop-up** no longer covers the board. It is a small note that goes after two seconds.
+    Before this, the next roll cancelled the timer that hid the full-screen flash, so it could stay.
+  - The Gallery has a **"Mint to my wallet"** button on First Grid and Grid Master once collected.
+    A guest sees a line saying a wallet is needed.
+  - How To Play has **"The Rules in Numbers"**: the dice chances, what a roll does, and the fixed
+    coin gift rule with the gift table read from `GET /api/vault/config` (which now also returns
+    the milestone list in force and whether coin gifts are switched on).
+  - Text that described lucky drops, ROLLS for levels 3 to 10, or every award as a wallet NFT is
+    corrected on the play, shop, tokenomics, gift, landing and how-to-play pages.
 
 ## Right now *(as of 2026-11-15, except where a line gives a different date)*
 

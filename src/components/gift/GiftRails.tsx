@@ -80,8 +80,8 @@ export function GiftDisclosure() {
         <Link href="/tokenomics" className="text-cyan-400 hover:underline">
           Tokenomics
         </Link>{" "}
-        is a different address whose contents go back to players as lucky drops, milestones and
-        tournament prizes. If you meant to fund player rewards, send there instead — nothing sent
+        is a different address. Coin gifts to players are fixed amounts for finished boards, never
+        drawn at random. If you meant to fund player rewards, send there instead — nothing sent
         to the addresses below reaches the vault.
       </p>
       <p className="text-gray-400">

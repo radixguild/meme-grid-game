@@ -107,6 +107,24 @@ describe("coin rewards: config validation and guests", () => {
     assert.ok(!("drop_chance" in body.configs[0]));
   });
 
+  it("the public config carries the milestone list in force, stored or default", async () => {
+    configure("milestone", '[{"boards":1,"amount":100},{"boards":5,"amount":250}]');
+    getDb().prepare("INSERT INTO vault_balances (token_name, total_deposited) VALUES ('FOX', 10)").run();
+    getDb()
+      .prepare("INSERT INTO reward_config (token_name, trigger_type, drop_chance, milestone_config) VALUES ('FOX', 'milestone', 1, NULL)")
+      .run();
+    const res = await fetch(`${baseUrl}/api/vault/config`, { headers: { "x-forwarded-for": `10.1.1.${++ip}` } });
+    const body = (await res.json()) as any;
+    assert.equal(body.rewards_enabled, true);
+    const dan = body.configs.find((c: any) => c.token_name === "DAN");
+    assert.deepEqual(dan.milestones, [{ boards: 1, amount: 100 }, { boards: 5, amount: 250 }]);
+    // No stored list: the page is shown the built-in one the game would apply,
+    // which is what a player with ten boards is actually paid from.
+    const fox = body.configs.find((c: any) => c.token_name === "FOX");
+    assert.equal(fox.milestones[0].boards, 10);
+    assert.equal(checkMilestoneRewards(ADDR, 10, 7).find((d) => d.token_name === "FOX")?.amount, fox.milestones[0].amount);
+  });
+
   it("a guest accrues no coins and the vault is not debited", () => {
     configure("milestone", '[{"boards":1,"amount":100}]');
     assert.deepEqual(checkMilestoneRewards(GUEST, 1, 1), []);

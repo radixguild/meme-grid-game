@@ -1,8 +1,9 @@
 "use client";
 import Link from "next/link";
-import { CELL_CONFIG, LEVELS, POWER_UPS, STREAK_MILESTONES } from "@/lib/game-config";
+import { CELL_CONFIG, LEVELS, LEVEL_UP_ROLLS, POWER_UPS, STREAK_MILESTONES } from "@/lib/game-config";
 import type { CellType } from "@/lib/types";
 import { BOARD_COST_LABEL, FREE_STARTING_ROLLS } from "@/lib/constants";
+import RulesInNumbers from "@/components/RulesInNumbers";
 
 export default function HowToPlayPage() {
   return (
@@ -16,8 +17,8 @@ export default function HowToPlayPage() {
           <li className="flex gap-3"><Num n={2} /> You get <span className="text-yellow-400 font-bold">{FREE_STARTING_ROLLS} free ROLLS</span> to try it out</li>
           <li className="flex gap-3"><Num n={3} /> Start a board &mdash; {BOARD_COST_LABEL}</li>
           <li className="flex gap-3"><Num n={4} /> Roll dice (1 ROLLS per roll) to hit random cells</li>
-          <li className="flex gap-3"><Num n={5} /> Complete all 64 cells to win the board</li>
-          <li className="flex gap-3"><Num n={6} /> Earn XP, level up, unlock NFTs!</li>
+          <li className="flex gap-3"><Num n={5} /> Finish all 64 cells to complete the board and uncover its picture</li>
+          <li className="flex gap-3"><Num n={6} /> Earn XP, level up, unlock awards</li>
         </ol>
       </Section>
 
@@ -44,8 +45,8 @@ export default function HowToPlayPage() {
                 {type === "wild" && "+15 pts, pick a cell"}
                 {type === "rug_pull" && "-15 pts, ouch"}
                 {type === "pepe_bonus" && "+10 pts, +25 XP"}
-                {type === "otter" && "+15 pts, +30 XP — Radix mascot!"}
-                {type === "diamond" && "+30 pts, jackpot!"}
+                {type === "otter" && "+15 pts, +30 XP — one per board"}
+                {type === "diamond" && "+30 pts, +50 XP"}
                 {type === "moon" && "+50 pts, +100 XP!"}
               </div>
             </div>
@@ -89,8 +90,8 @@ export default function HowToPlayPage() {
         </div>
       </Section>
 
-      {/* Always win */}
-      <Section title="You Always Win Something" emoji="&#x2728;">
+      {/* Every roll counts. (Not "you always win something": nothing here is won.) */}
+      <Section title="Every Roll Counts" emoji="&#x2728;">
         <div className="space-y-2 text-sm text-gray-300">
           <p><strong className="text-green-400">Every roll gives XP</strong> — even misses give minimum 1 XP plus dice bonus.</p>
           <p><strong className="text-purple-400">Pity system</strong> — every 5 rolls without completing a cell adds +10 bonus XP to your next completion.</p>
@@ -114,8 +115,19 @@ export default function HowToPlayPage() {
         </div>
       </Section>
 
+      {/* The numbers: dice chances and the fixed coin gift rule. */}
+      <div id="rules" className="scroll-mt-20">
+        <Section title="The Rules in Numbers" emoji="&#x1F4CA;">
+          <RulesInNumbers />
+        </Section>
+      </div>
+
       {/* Levels */}
       <Section title="Level Progression" emoji="&#x1F4C8;">
+        <p className="text-sm text-gray-400 mb-4">
+          Reaching level 2 pays {LEVEL_UP_ROLLS[2]} ROLLS, once. The later levels pay no ROLLS: they
+          show how far you have played.
+        </p>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
           {LEVELS.map((l) => (
             <div key={l.level} className="text-center bg-gray-900/50 rounded-lg border border-gray-800/50 p-2">

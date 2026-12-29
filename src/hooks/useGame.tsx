@@ -1,9 +1,10 @@
 "use client";
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { API_URL } from "@/lib/constants";
 import { useWallet } from "./useWallet";
-import type { Player, Board, RollOutcome } from "@/lib/types";
+import type { Player, Board, RollOutcome, PlayStep, PlayReport } from "@/lib/types";
 import { apiFetch } from "@/lib/api";
+import { applyPlayStep, replayStepMs } from "@/lib/play-replay";
 
 interface GameState {
   player: Player | null;
@@ -22,6 +23,23 @@ interface GameState {
   useWild: (row: number, col: number) => Promise<void>;
   abandonBoard: () => Promise<void>;
   clearToast: () => void;
+  /** "Play my rolls": spend the player's rolls on the board in one server call. */
+  playMyRolls: () => Promise<void>;
+  /** True from the tap until the replay of the batch has finished. */
+  playing: boolean;
+  /** The square the replay is on, so the board can highlight it. */
+  playCursor: { row: number; col: number } | null;
+  /** The end summary of the last batch, until dismissed. */
+  playReport: PlayReport | null;
+  clearPlayReport: () => void;
+  /** Jump the replay to its end. The rolls are already played; this only skips the show. */
+  skipPlay: () => void;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 }
 
 const GameContext = createContext<GameState>({
@@ -41,6 +59,12 @@ const GameContext = createContext<GameState>({
   clearToast: () => {},
   clearError: () => {},
   clearAchievements: () => {},
+  playMyRolls: async () => {},
+  playing: false,
+  playCursor: null,
+  playReport: null,
+  clearPlayReport: () => {},
+  skipPlay: () => {},
 });
 
 export function useGame() {
@@ -57,6 +81,18 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const [achievements, setAchievements] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [playCursor, setPlayCursor] = useState<{ row: number; col: number } | null>(null);
+  const [playReport, setPlayReport] = useState<PlayReport | null>(null);
+  // The replay reads the board it started from and a skip flag without
+  // re-creating the callback on every step it draws.
+  const boardRef = useRef<Board | null>(null);
+  const skipRef = useRef(false);
+  const playRunRef = useRef(0);
+  useEffect(() => { boardRef.current = board; }, [board]);
+
+  const clearPlayReport = useCallback(() => setPlayReport(null), []);
+  const skipPlay = useCallback(() => { skipRef.current = true; }, []);
 
   const clearToast = useCallback(() => setToast(null), []);
   const clearError = useCallback(() => setError(null), []);
@@ -169,6 +205,63 @@ export function GameProvider({ children }: { children: ReactNode }) {
     setRolling(false);
   }, [account]);
 
+  const playMyRolls = useCallback(async () => {
+    if (!account || rolling || playing) return;
+    const run = ++playRunRef.current;
+    skipRef.current = false;
+    setPlaying(true);
+    setRolling(true);
+    setPlayReport(null);
+    try {
+      // One call, one transaction on the server: ninety single roll calls would
+      // trip the per-IP limit (60 POST a minute).
+      const res = await apiFetch(`${API_URL}/game/${account}/board/play`, { method: "POST" });
+      const data = await res.json();
+      if (data.ok) {
+        const steps: PlayStep[] = Array.isArray(data.steps) ? data.steps : [];
+        setLastOutcome(null);
+        setToast(null);
+        setError(null);
+
+        // The rolls are already played. What follows is only the show: redraw
+        // the board one step at a time from where it stood.
+        let shown = boardRef.current;
+        if (shown && steps.length > 0 && !prefersReducedMotion()) {
+          const stepMs = replayStepMs(steps.length);
+          for (const step of steps) {
+            if (skipRef.current || playRunRef.current !== run) break;
+            shown = applyPlayStep(shown, step);
+            setBoard(shown);
+            setPlayCursor({ row: step.row, col: step.col });
+            await sleep(stepMs);
+          }
+        }
+        if (playRunRef.current === run) {
+          setBoard(data.board);
+          setPlayer(data.player);
+          setPlayCursor(null);
+          setPlayReport({
+            summary: data.summary,
+            power_ups: Array.isArray(data.power_up_drops) ? data.power_up_drops.length : 0,
+            reward_drops: Array.isArray(data.reward_drops) ? data.reward_drops : [],
+            leveled_up: data.leveled_up ?? null,
+            otter: steps.some((s) => s.completed && s.type === "otter"),
+          });
+          if (data.achievements?.length) setAchievements(data.achievements);
+        }
+      } else {
+        setError(data.error ?? "Couldn't play your rolls.");
+      }
+    } catch {
+      setError("Couldn't play your rolls");
+    }
+    if (playRunRef.current === run) {
+      setPlayCursor(null);
+      setRolling(false);
+      setPlaying(false);
+    }
+  }, [account, rolling, playing]);
+
   const abandonBoard = useCallback(async () => {
     if (!account) return;
     setLoading(true);
@@ -198,6 +291,13 @@ export function GameProvider({ children }: { children: ReactNode }) {
       setPlayer(null);
       setBoard(null);
     }
+    // A replay belongs to the account that started it. Changing account ends
+    // it, so it cannot draw one player's steps onto another player's board.
+    playRunRef.current++;
+    setPlayCursor(null);
+    setPlayReport(null);
+    setPlaying(false);
+    setRolling(false);
   }, [account, refresh]);
 
   return (
@@ -205,6 +305,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       player, board, loading, rolling, lastOutcome, achievements,
       error, toast, refresh, newBoard, roll, useWild, abandonBoard, clearToast,
       clearError, clearAchievements,
+      playMyRolls, playing, playCursor, playReport, clearPlayReport, skipPlay,
     }}>
       {children}
     </GameContext.Provider>

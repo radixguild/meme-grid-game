@@ -3,7 +3,7 @@ import { validateAddress, parseLimit } from "../middleware/validate";
 import { adminAuth } from "../middleware/admin-auth";
 import { requireAuth } from "../middleware/require-auth";
 import { getDb } from "../db/connection";
-import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone } from "../game/rewards";
+import { getPendingRewards, getRewardHistory, distributeTournamentPrizes, isMilestone, parseMilestones, rewardsEnabled } from "../game/rewards";
 import { getAccountHoldings } from "../services/gateway";
 import { filterAllowedPrizeCollections } from "../services/prize-allowlist";
 import { refuseIfSigner, refuseIfHoldsCustodyBadge, type TreasuryRefusal } from "../services/treasury-guard";
@@ -30,9 +30,20 @@ router.get("/vault/config", (_req, res) => {
     SELECT token_name, trigger_type, enabled, milestone_config, tournament_splits
     FROM reward_config
     WHERE enabled = 1 AND trigger_type != 'lucky_drop'
-  `).all();
+  `).all() as Array<{ token_name: string; trigger_type: string; milestone_config: string | null }>;
 
-  res.json({ ok: true, configs });
+  // `milestones` is the list the game applies for a board-count rule: the stored
+  // one, or the built-in default when none is stored. A page that publishes the
+  // fixed gift table reads this, so it shows the rule in force and not a guess.
+  res.json({
+    ok: true,
+    rewards_enabled: rewardsEnabled(),
+    configs: configs.map((c) =>
+      c.trigger_type === "milestone"
+        ? { ...c, milestones: parseMilestones(c.token_name, c.milestone_config) }
+        : c
+    ),
+  });
 });
 
 // GET /api/vault/rewards/:address — player's reward history

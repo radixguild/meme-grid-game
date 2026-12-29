@@ -8,6 +8,7 @@ import {
   MAX_XRD_PER_PURCHASE,
 } from "@/lib/constants";
 import { apiFetch } from "@/lib/api";
+import { LEVELS, LEVEL_UP_ROLLS } from "@/lib/game-config";
 
 export default function TokenomicsPage() {
   // Prices come from the server, never from literals on this page. Hardcoding them
@@ -188,11 +189,10 @@ export default function TokenomicsPage() {
       {/* Earning ROLLS */}
       <Section title="Earning ROLLS Back" emoji="&#x1F4B0;">
         <div className="space-y-1 text-sm">
-          <Row label="Level 2 (2,000 XP)" cost="+25 ROLLS" />
-          <Row label="Level 3 (6,000 XP)" cost="+50 ROLLS" />
-          <Row label="Level 4 (15,000 XP)" cost="+100 ROLLS" />
-          <Row label="Level 5 (30,000 XP)" cost="+150 ROLLS" />
-          <Row label="Level 10 (300,000 XP)" cost="+1,000 ROLLS" />
+          {/* Only level 2 pays (LEVEL_UP_ROLLS in server/src/db/queries/players.ts).
+              Levels 3 to 10 used to pay 50 to 1,000 ROLLS; they pay none now. */}
+          <Row label={`Level 2 (${LEVELS[1].xp.toLocaleString()} XP)`} cost={`+${LEVEL_UP_ROLLS[2]} ROLLS`} note="once" />
+          <Row label={`Levels 3 to 10 (up to ${LEVELS[9].xp.toLocaleString()} XP)`} cost="no ROLLS" />
           {/* Streaks pay ZERO ROLLS at every tier (server/src/game/streaks.ts). They
               used to pay 10-205/day, which was the farm vector — a daily check-in is
               not work. Only the power-up is paid: streaks.ts defines an XP bonus, but
